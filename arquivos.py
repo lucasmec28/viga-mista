@@ -1,0 +1,162 @@
+"""Persistência do formulário. Resultados importados nunca entram no cálculo."""
+import json
+from math import isfinite
+
+from catalogos import BITOLAS, DECKS, PINOS
+
+VERSAO = "0.2.0"
+FORMATO = "lro.viga-mista/1"
+LIMITE = 1_000_000
+
+
+def ler_caso(conteudo):
+    if len(conteudo) > LIMITE:
+        raise ValueError("O arquivo excede 1 MB.")
+    try:
+        dados = json.loads(conteudo)
+    except (ValueError, UnicodeError, RecursionError) as erro:
+        raise ValueError("JSON inválido. Selecione um arquivo exportado pelo verificador.") from erro
+    if not isinstance(dados, dict):
+        raise ValueError("O arquivo precisa conter um caso de viga mista.")
+    avisos = []
+    if dados.get("formato") == FORMATO:
+        campos = dados.get("formulario")
+    elif dados.get("versão") == "0.1.0":
+        try:
+            campos = migrar_010(dados)
+        except (KeyError, IndexError, TypeError, ValueError, ArithmeticError) as erro:
+            raise ValueError("O arquivo da versão 0.1.0 contém dados ausentes ou incompatíveis.") from erro
+        avisos = ["Caso 0.1.0 recuperado em kN e kN·m. Confira as larguras por lado, a condição de borda e as fixações da fôrma. A versão anterior gravava as larguras efetivas, sem os critérios de origem. Flecha e cortante de construção foram recuperados com a precisão da tabela antiga."]
+    else:
+        raise ValueError("Formato de caso desconhecido. Use um JSON exportado pelo Viga Mista LRO.")
+    if not isinstance(campos, dict) or not campos or len(campos) > 350:
+        raise ValueError("O formulário do arquivo está ausente ou é inválido.")
+    for k,v in campos.items():
+        if not isinstance(k,str) or len(k)>220 or type(v) not in (str, int, float, bool, type(None)):
+            raise ValueError("O arquivo contém um campo inválido.")
+        if isinstance(v,str) and (len(v)>240 or any(ord(ch)<32 for ch in v)):
+            raise ValueError("O texto de um campo é inválido.")
+        if type(v) in (int,float) and not -1e18 <= v <= 1e18:
+            raise ValueError("Valor numérico fora do intervalo suportado.")
+    return campos, avisos
+
+
+def migrar_010(d):
+    c = d["entrada_mm_MPa_kNm_kN"]
+    p = c["perfil"]
+    deck, marca, nome = d["deck"], d["pino"], d["perfil"]
+    if deck not in DECKS or marca not in PINOS or nome not in [*BITOLAS,"Entrada manual"]:
+        raise ValueError("Catálogo desconhecido.")
+    f = {"Identificação da viga ou combinação":d["viga"], "Perfil de aço":nome, "Steel deck":deck,
+         "Fornecedor":marca, "Comprimento comercial Ø19 mm":c["comprimento_comercial"],
+         "Vão da viga entre eixos de apoio (mm)":c["vao"], "fy do perfil (MPa)":c["fy"],
+         "Altura total da laje sobre o topo da viga (mm)":c["altura_laje"],
+         "Nervuras em relação à viga":"Paralelas" if c["paralelo"] else "Perpendiculares",
+         "Largura média útil da nervura bF (mm) • conferir no corte":c["bf_nervura"],
+         "fck (MPa) · concreto de densidade normal":c["fck"], "Módulo do concreto Ec (MPa)":c["ec"],
+         "Altura do pino após a solda (mm) • dado de projeto":c["altura_pino"],
+         "Cobrimento superior requerido em projeto (mm)":c["cob_req"],
+         "Menor eₘₕ nos dois sentidos de cisalhamento (mm)":c["emh"], "Pinos por estação transversal":c["pinos_linha"],
+         "Espaçamento transversal eixo a eixo (mm)":c["afast_transv"], "Pino alinhado diretamente sobre a alma":c["sobre_alma"],
+         "Primeira estação a partir do apoio esquerdo (mm)":c["primeira"], "msdkN·m":c["msd"],
+         "Cortante máximo de cálculo em módulo (kN)":c["vsd"], "Momento máximo no meio do vão":c["x_max"]==c["vao"]/2,
+         "Distância do apoio esquerdo a M máximo (mm)":c["x_max"],
+         "Condição construtiva":"Escorada conforme L.1.1.2 g" if c["escorada"] else "Esforços relevantes no aço antes da cura"}
+    for lado, valor in [("esquerdo",c["largura_esq"]),("direito",c["largura_dir"])]:
+        f["lado"+lado] = "Viga vizinha" if valor else "Sem laje"
+        f[f"Eixo a eixo até a viga • {lado} (mm)"] = 2*valor
+    for rotulo,k in [("Altura d","d"),("Mesa bf","bf"),("Alma tw","tw"),("Mesa tf","tf"),("Altura plana da alma h","h_plana")]:
+        f[rotulo+" (mm)"]=p[k]
+    f["Área do perfil (cm²)"]=p["area"]/100
+    f["Inércia de eixo forte (cm⁴)"]=p["inercia"]/1e4
+    f["Espessura nominal da chapa MBP (mm)"]=d.get("espessura_chapa_mm")
+    f["fu do pino certificado (MPa)"]=c["fu_pino"]
+    if c["paralelo"]:
+        f["Espaçamento longitudinal (mm)"]=c["passo"]
+    else:
+        modulo = c["passo"]/DECKS[deck][2]
+        if not modulo.is_integer():
+            raise ValueError("Passo incompatível com o deck.")
+        f["Uma estação a cada quantas nervuras?"]=int(modulo)
+        f["A fôrma tem fixações intermediárias adicionais"]=c["passo_fix_forma"]!=c["passo"]
+        f["Maior intervalo real entre fixações da fôrma (mm)"]=c["passo_fix_forma"]
+    criticas = d.get("seções_críticas",[])
+    if d.get("Ma_Rd_FLA_kNm") is not None:
+        f["Há cargas concentradas em seções intermediárias"]=True
+        f["mrakN·m"]=d["Ma_Rd_FLA_kNm"]
+        f["Número de seções críticas adicionais"]=len(criticas)
+        for j,(x,m) in enumerate(criticas):
+            f[f"Seção {j+1} • x desde o apoio esquerdo (mm)"]=x
+            f[f"mcrit{j}kN·m"]=m
+    if d.get("costura"):
+        arm=d["costura"]
+        f["Verificar a armadura de costura • viga interna com laje nos dois lados"]=True
+        for rot,k in [("Área superior transversal por plano (mm²/m)","At_mm2_m"),("fy da armadura (MPa)","fy_MPa"),("Massa específica do concreto (kg/m³)","densidade_kg_m3")]:
+            f[rot]=arm[k]
+    if d.get("momentos_ELS_kNm"):
+        f["Inserir momentos de serviço por fase"]=True
+        for rot,v in zip(["Pré-cura no perfil","Pós-cura de curta duração","Pós-cura de longa duração"],d["momentos_ELS_kNm"],strict=True):
+            f[rot+"kN·m"]=v
+    if d.get("construção") is not None:
+        f["Conferir esforços da fase de concretagem com resistências do perfil isolado"]=True
+        for rot,ms,mr,*_ in d["construção"]:
+            sinal=rot.split()[-1]
+            f[f"Construção • M {sinal} (kN·m, módulo)"]=ms
+            f[f"Construção • MRd {sinal} do aço (kN·m)"]=mr
+    for row in d.get("verificações",[]):
+        def valor(k):
+            return float(str(row[k]).replace(".","").replace(",","."))
+        if row["Verificação"]=="Flecha relativa informada":
+            f["Conferir flecha relativa obtida no Robot"]=True
+            f["Flecha relativa compatível com a combinação (mm)"]=valor("Solicitante ou requerido")
+            f["Limite aplicável à flecha verificada (mm)"]=valor("Resistente ou disponível")
+        elif row["Verificação"]=="Construção • cortante do aço":
+            f["Construção • máximo |VSd| (kN)"]=valor("Solicitante ou requerido")
+    return f
+
+
+class ImportacaoInvalida(ValueError):
+    pass
+
+
+class Formulario:
+    """Mesmos limites na interface e na restauração de um caso."""
+    def __init__(self, st, iniciais, revisao):
+        self.st, self.iniciais, self.revisao = st, iniciais, revisao
+        self.valores = {}
+
+    def _campo(self, metodo, label, padrao, validar, opcoes=None, **kwargs):
+        campo = kwargs.pop("key",None) or label
+        chave = f"vm/{self.revisao}/{campo}"
+        valor = self.iniciais.get(campo,padrao)
+        if not validar(valor):
+            raise ImportacaoInvalida(f"Valor inválido no JSON para o campo “{label}”.")
+        if opcoes is None:
+            if metodo=="number_input" and (isinstance(padrao,float) or isinstance(kwargs.get("min_value"),float)) and valor is not None:
+                valor=float(valor)
+            resultado=getattr(self.st,metodo)(label,value=valor,key=chave,**kwargs)
+        else:
+            resultado=getattr(self.st,metodo)(label,opcoes,index=opcoes.index(valor),key=chave,**kwargs)
+        self.valores[campo]=resultado
+        return resultado
+
+    def selectbox(self,label,options,index=0,**kw):
+        return self._campo("selectbox",label,options[index],lambda v:type(v)!=bool and v in options,options,**kw)
+
+    def radio(self,label,options,**kw):
+        return self._campo("radio",label,options[0],lambda v:v in options,options,**kw)
+
+    def checkbox(self,label,value=False,**kw):
+        return self._campo("checkbox",label,value,lambda v:type(v) is bool,**kw)
+
+    def text_input(self,label,value,**kw):
+        return self._campo("text_input",label,value,lambda v:isinstance(v,str) and len(v)<=240,max_chars=240,**kw)
+
+    def number_input(self,label,min_value=None,max_value=None,value=None,**kw):
+        def valida(v):
+            if v is None:
+                return value is None
+            return (type(v) in (float,int) and isfinite(v) and
+                    (type(value) is not int or type(v) is int) and
+                    (min_value is None or v>=min_value) and (max_value is None or v<=max_value))
+        return self._campo("number_input",label,value,valida,min_value=min_value,max_value=max_value,**kw)

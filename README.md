@@ -1,6 +1,6 @@
 # Viga mista LRO
 
-Verificador Streamlit em português para viga de piso I duplamente simétrica, prismática, biapoiada, de alma cheia compacta, com steel deck e pinos de cabeça soldados através da fôrma. ABNT NBR 8800:2024 com a Errata 1 de 25/02/2025. Versão 0.1.0.
+Verificador Streamlit em português para viga de piso I duplamente simétrica, prismática, biapoiada, de alma cheia compacta, com steel deck e pinos de cabeça soldados através da fôrma. ABNT NBR 8800:2024 com a Errata 1 de 25/02/2025. Versão 0.2.0.
 
 ## Execução
 
@@ -39,3 +39,11 @@ As tabelas de carga dos fabricantes se destinam à verificação da laje segundo
 ## Referência de verificação
 
 O teste numérico independente usa a viga W460×52 apresentada em [Vigas mistas de aço e concreto pela ABNT NBR 8800:2024](https://lureengenharia.com.br/vigas-mistas-de-aco-e-concreto-pela-abnt-nbr-88002024/). Confira o teste de regressão para valores e tolerâncias. Os demais testes exercitam equilíbrio, domínios, limites e a interface Streamlit.
+
+## Arquivos do caso e memórias de cálculo
+
+Use **Abrir caso em JSON** no início do formulário. **Resultados e Robot → Arquivos do caso** exporta os dados editáveis e oferece memórias simplificadas e detalhadas em PDF e Word. A importação recalcula as verificações atuais. O formato 0.1.0 é recuperado em kN e kN·m e sinaliza os campos cuja origem não constava no arquivo antigo.
+
+As figuras usam os dados do formulário. O corte da viga apresenta a largura efetiva em cada lado, o detalhe do deck mostra a projeção e o cobrimento do pino e a vista longitudinal reproduz as estações até os apoios. Os desenhos são esquemáticos para fins de cálculo.
+
+A [conferência com o exemplo 1A do CBCA](docs/AUDITORIA_CBCA.md) documenta os resultados e as diferenças de critério frente à NBR 8800:2024.

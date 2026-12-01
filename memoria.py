@@ -1,0 +1,241 @@
+"""Memória de cálculo em PDF e DOCX a partir dos mesmos resultados do formulário."""
+from io import BytesIO
+from math import inf, sqrt, pi
+from xml.sax.saxutils import escape
+
+from docx import Document
+from docx.enum.table import WD_TABLE_ALIGNMENT
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.shared import Cm, Pt, RGBColor
+from matplotlib import get_data_path
+from pathlib import Path
+from reportlab.lib import colors
+from reportlab.lib.enums import TA_LEFT
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.lib.units import mm
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Table, TableStyle, Image, Spacer
+
+from arquivos import VERSAO
+
+FONTE = Path(get_data_path()) / "fonts" / "ttf"
+for familia,arquivo in [("VigaSans","DejaVuSans.ttf"),("VigaBold","DejaVuSans-Bold.ttf")]:
+    pdfmetrics.registerFont(TTFont(familia,str(FONTE/arquivo)))
+
+AZUL="224455"
+VERDE="16634F"
+VERMELHO="9A3429"
+
+
+def num(v, casas=2):
+    if v == inf:
+        return "∞"
+    return f"{v:,.{casas}f}".translate(str.maketrans(",.",".,"))
+
+
+def utilizacao(linha):
+    _,s,d,_,_=linha
+    if d <= 0:
+        return inf if s>d else 0.0
+    return s/d
+
+
+def grupo(linha):
+    nome,_,_,_,ref=linha
+    if nome.startswith("Construção"):
+        return "Construção"
+    if nome.startswith(("Tração de serviço","Flecha")):
+        return "Serviço"
+    if nome.startswith("Costura"):
+        return "Costura"
+    if ref.startswith("L.2.3") or nome=="Cortante vertical":
+        return "Resistência da viga e interação"
+    return "Conectores e geometria"
+
+
+def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
+    p=c.perfil
+    governante=max((l for l in checks if l[0] in ("Momento positivo","Cortante vertical")),key=utilizacao)
+    falhas=[l for l in checks if l[1]>l[2]+1e-9]
+    status="REPROVADO" if falhas else "APROVADO"
+    fonte="ABNT NBR 8800:2024 com Errata 1:2025"
+    blocos=[("titulo","Memória de cálculo de viga mista"),
+            ("p",f"{meta['viga']}  |  {'Detalhada' if detalhada else 'Simplificada'}  |  {fonte}"),
+            ("status",f"{status} nas verificações executadas"),
+            ("p",f"Maior utilização entre flexão e cortante da viga: {governante[0]} ({num(utilizacao(governante)*100,1)}%). "
+                 f"{len(checks)-len(falhas)} de {len(checks)} critérios atendidos. As verificações complementares constam ao final."),
+            ("h","Seção e dados de projeto"),("img",figuras[0])]
+    entradas=[["Perfil e vão",f"{meta['perfil']}  ·  L = {num(c.vao,0)} mm"],
+              ["Aço do perfil",f"fy = {num(c.fy,0)} MPa  ·  A = {num(p.area/100)} cm²  ·  Ia = {num(p.inercia/1e4,1)} cm⁴"],
+              ["Laje e concreto",f"{meta['deck']}  ·  fck = {num(c.fck,0)} MPa  ·  Ec = {num(c.ec,0)} MPa"],
+              ["Conexão",f"{meta['pino']}  ·  fu = {num(c.fu_pino,0)} MPa  ·  {r['ne']} + {r['nd']} pinos nos trechos  ·  η = {num(100*r['eta'],1)}%"],
+              ["Esforços de cálculo",f"MSd = {num(c.msd)} kN·m em x = {num(c.x_max,0)} mm  ·  |VSd| = {num(c.vsd)} kN"],
+              ["Construção","Escorada conforme L.1.1.2 g" if c.escorada else "Aço solicitado antes da cura"]]
+    blocos.append(("tbl",(["Entrada","Valor adotado"],entradas,[.28,.72])))
+    if detalhada:
+        blocos.extend([("h","Distribuição dos conectores"),("img",figuras[1]),
+            ("p",f"Primeira estação a {num(c.primeira)} mm do apoio esquerdo. {r['n_total']} pinos instalados. "
+                 f"Para interação completa são necessários {r['n_integral']} por trecho. Os pinos coincidentes com M máximo ficam fora da contagem de ambos os trechos."),
+            ("h","Desenvolvimento do cálculo")])
+        if len(figuras)>2:
+            blocos.extend([("img",figuras[2]),("p","Corte local perpendicular às nervuras. Inclinação da fôrma e posição do pino esquemáticas.")])
+        fyd=c.fy/1.1
+        fcd=c.fck/1.4
+        coef=min(1,(40/c.fck)**(1/3))
+        cr=max(.7,c.msd/r["mrd"])
+        cp=1 if c.escorada else .85
+        comp=r["eta"]*r["fhd"]
+        ca=max(0,(p.area*fyd/1000-comp)/2)
+        tac=ca+comp
+        area_comp=ca*1000/fyd
+        yp=(area_comp/p.bf if area_comp <= p.bf*p.tf else p.tf+(area_comp-p.bf*p.tf)/p.tw)
+        q=pi*c.diametro**2/4
+        lp=1.10*sqrt(5.34*200000/c.fy)
+        descricoes=[
+            ("Largura efetiva • L.2.2.1",f"Limite L/8 = {num(c.vao/8)} mm por lado. Após os limites geométricos, b = {num(r['b'])} mm e tc = {num(r['tc'])} mm."),
+            ("Propriedades de cálculo",f"fyd = fy/1,10 = {num(fyd)} MPa. fcd = fck/1,40 = {num(fcd)} MPa. Coeficiente ηc = {num(coef,3)}."),
+            ("Pino com cabeça • L.4.2.1",f"Acs = πd²/4 = {num(q)} mm². Rg = {num(r['rg'])}, Rp = {num(r['rp'])}, γcs = 1,25. "
+             f"0,5 Acs √(fck Ec)/γcs = {num(r['qc'])} kN. Rg Rp Acs fu/γcs = {num(r['qs'])} kN. O menor ramo dá QRd = {num(r['q'])} kN."),
+            ("Interação • L.2.3.1.1.2",f"Fhd = mín(A fy,d; 0,85 ηc fcd b tc) = {num(r['fhd'])} kN. "
+             f"O trecho com menos pinos tem {min(r['ne'],r['nd'])}. η = mín(1; n QRd/Fhd) = {num(r['eta'],4)}. "
+             f"Com mesas iguais, ρ = 0, cp = {num(cp)}, cr = {num(cr,3)} e ηmín = {num(r['eta_min'],4)}."),
+            ("Flexão positiva • L.2.3.1.1",f"Ccd = {num(comp)} kN. Bloco comprimido a = {num(r['bloco'])} mm. "
+             f"Compressão e tração no aço de {num(ca)} e {num(tac)} kN. "
+             + (f"A linha neutra plástica no aço está a {num(yp)} mm da face superior. " if ca>1e-8 else "Toda a seção de aço está tracionada. ")
+             + f"O somatório dos momentos das resultantes plásticas fornece MRd = {num(r['mrd'])} kN·m."),
+            ("Cisalhamento vertical • L.3 e 5.4.3",f"Aw = d tw = {num(p.d*p.tw)} mm². h/tw = {num(p.h_plana/p.tw)}. kv = 5,34 e λp = {num(lp)}. VRd = {num(r['vrd'])} kN."),
+            ("Rigidez de serviço • L.1.2",f"Ief = Ia + √η (Itr − Ia). Razões modulares E/Ec e 3E/Ec. "
+             f"Ief de curta duração = {num(r['curta'].ief/1e4,1)} cm⁴ e de longa duração = {num(r['longa'].ief/1e4,1)} cm⁴. "
+             f"Wef na fibra inferior = {num(r['curta'].wef/1000,1)} e {num(r['longa'].wef/1000,1)} cm³, respectivamente.")]
+        if meta.get("momentos_ELS_kNm"):
+            m=meta["momentos_ELS_kNm"]
+            descricoes.append(("Tensão de serviço • combinação rara",f"Momentos pré-cura, pós-cura curto e pós-cura longo de {', '.join(num(v) for v in m)} kN·m, respectivamente. σ = Mpré/Wa + Mcurto/Wef,curto + Mlongo/Wef,longo."))
+        if meta.get("seções_críticas"):
+            descricoes.append(("Seções críticas • L.4.3.1",f"Ma,Rd do aço para FLA = {num(meta['Ma_Rd_FLA_kNm'])} kN·m. "
+                               +" / ".join(f"x = {num(x)} mm, MSd = {num(m)} kN·m" for x,m in meta["seções_críticas"])+"."))
+        if meta.get("costura"):
+            arm=meta["costura"]
+            descricoes.append(("Costura • planos d-d",f"At/s por plano = {num(arm['At_mm2_m'])} mm²/m, fy = {num(arm['fy_MPa'])} MPa e massa específica = {num(arm['densidade_kg_m3'])} kg/m³. A demanda considera a assimetria da largura efetiva. A resistência considera as duas superfícies com a altura da capa e despreza o crédito da chapa."))
+        for titulo,txt in descricoes:
+            blocos.extend([("sub",titulo),("p",txt)])
+    blocos.append(("h","Verificações executadas"))
+    selecao=checks if detalhada else [l for l in checks if l in falhas or grupo(l)!="Conectores e geometria" or l==max((x for x in checks if grupo(x)==grupo(l)),key=utilizacao)]
+    if not detalhada:
+        blocos.append(("p","A tabela inclui todos os critérios reprovados e o critério de conectores e geometria de maior utilização. O desenvolvimento completo consta na memória detalhada."))
+    linhas=[]
+    for l in selecao:
+        nome,s,d,u,ref=l
+        resultado="Reprovado" if s>d+1e-9 else "Aprovado"
+        unidade="%" if u=="fração" else u
+        escala=100 if u=="fração" else 1
+        linhas.append([nome + ("\n"+ref if detalhada else ""),num(s*escala),num(d*escala),unidade,num(100*utilizacao(l),1),resultado])
+    blocos.append(("tbl",(["Critério","Solicitado","Disponível","Un.","Uso %","Estado"],linhas,[.33,.14,.14,.09,.12,.18])))
+    blocos.append(("h","Verificações complementares"))
+    for v in pendencias:
+        blocos.append(("p","• "+v))
+    return blocos
+
+
+def pdf(blocos):
+    out=BytesIO()
+    doc=SimpleDocTemplate(out,pagesize=A4,leftMargin=17*mm,rightMargin=17*mm,topMargin=15*mm,bottomMargin=15*mm)
+    seq=[]
+    def par(txt,tam=9,cor=AZUL,bold=False,antes=0,depois=3,junto=False):
+        estilo=ParagraphStyle("viga",fontName="VigaBold" if bold else "VigaSans",fontSize=tam,leading=tam*1.25,
+                              textColor=colors.HexColor("#"+cor),alignment=TA_LEFT,spaceBefore=antes,spaceAfter=depois,keepWithNext=junto)
+        return Paragraph(escape(str(txt)).replace("\n","<br/>"),estilo)
+    for tipo,item in blocos:
+        if tipo=="img":
+            img=Image(BytesIO(item))
+            img.drawWidth=min(doc.width-12,img.drawWidth,150*mm)
+            img.drawHeight=img.drawWidth*img.imageHeight/img.imageWidth
+            seq.extend([img,Spacer(1,5)])
+        elif tipo=="tbl":
+            tit,linhas,largs=item
+            dados=[[par(v,8,"FFFFFF",True,depois=0) for v in tit]]
+            for linha in linhas:
+                dados.append([par(v,8,VERMELHO if v=="Reprovado" else VERDE if v=="Aprovado" else AZUL,depois=0) for v in linha])
+            tab=Table(dados,colWidths=[x*(doc.width-12) for x in largs],repeatRows=1,hAlign="LEFT")
+            tab.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#"+AZUL)),("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.white,colors.HexColor("#F0F4F3")]),("VALIGN",(0,0),(-1,-1),"MIDDLE"),("TOPPADDING",(0,0),(-1,-1),3),("BOTTOMPADDING",(0,0),(-1,-1),3)]))
+            seq.append(tab)
+        else:
+            tam={"titulo":20,"h":13,"sub":10,"status":12,"p":9}[tipo]
+            cor=(VERDE if item.startswith("APROVADO") else VERMELHO) if tipo=="status" else AZUL
+            seq.append(par(item,tam,cor,tipo!="p",7 if tipo in ("h","sub","status") else 0,4,tipo in ("h","sub","titulo")))
+    def margem(canv,doc):
+        canv.setFont("VigaSans",8)
+        canv.setFillColor(colors.HexColor("#"+AZUL))
+        canv.drawString(17*mm,10*mm,"LRO Soluções de Engenharia LTDA.  ·  Viga Mista "+VERSAO)
+        canv.drawRightString(A4[0]-17*mm,10*mm,str(doc.page))
+    doc.build(seq,onFirstPage=margem,onLaterPages=margem)
+    return out.getvalue()
+
+
+def word(blocos):
+    doc=Document()
+    sec=doc.sections[0]
+    sec.page_width,sec.page_height=Cm(21),Cm(29.7)
+    sec.left_margin=sec.right_margin=Cm(1.7)
+    sec.top_margin=sec.bottom_margin=Cm(1.8)
+    sec.footer_distance=Cm(.8)
+    sec.footer.paragraphs[0].add_run("LRO Soluções de Engenharia LTDA.  ·  Viga Mista "+VERSAO+"   |   ").font.size=Pt(8)
+    pg=OxmlElement("w:fldSimple")
+    pg.set(qn("w:instr"),"PAGE")
+    sec.footer.paragraphs[0]._p.append(pg)
+    normal=doc.styles["Normal"]
+    normal.font.name="Calibri"
+    normal.font.size=Pt(10)
+    normal.paragraph_format.space_after=Pt(3)
+    titulo=doc.styles["Title"]
+    titulo.font.size=Pt(22)
+    pr=titulo.element.get_or_add_pPr()
+    for borda in pr.findall(qn("w:pBdr")):
+        pr.remove(borda)
+    for nome in ("Heading 1","Heading 2"):
+        estilo=doc.styles[nome]
+        estilo.font.size=Pt(14 if nome=="Heading 1" else 11)
+        estilo.font.color.rgb=RGBColor.from_string(AZUL)
+        estilo.paragraph_format.space_before=Pt(6)
+        estilo.paragraph_format.space_after=Pt(3)
+    for tipo,item in blocos:
+        if tipo=="img":
+            doc.add_picture(BytesIO(item),width=Cm(14.4))
+        elif tipo=="tbl":
+            tit,linhas,largs=item
+            t=doc.add_table(rows=0,cols=len(tit))
+            t.alignment=WD_TABLE_ALIGNMENT.CENTER
+            t.autofit=False
+            for col,w in zip(t.columns,largs):
+                col.width=Cm(17.4*w)
+            for i,vals in enumerate([tit,*linhas]):
+                row=t.add_row()
+                pr=row._tr.get_or_add_trPr()
+                pr.append(OxmlElement("w:cantSplit"))
+                if i==0:
+                    pr.append(OxmlElement("w:tblHeader"))
+                for cell,v,w in zip(row.cells,vals,largs):
+                    cell.width=Cm(17.4*w)
+                    fill=OxmlElement("w:shd")
+                    fill.set(qn("w:fill"),AZUL if i==0 else "F0F4F3" if i%2==0 else "FFFFFF")
+                    cell._tc.get_or_add_tcPr().append(fill)
+                    pp=cell.paragraphs[0]
+                    pp.paragraph_format.space_after=Pt(2)
+                    pp.paragraph_format.space_before=Pt(2)
+                    run=pp.add_run(v)
+                    run.font.size=Pt(9)
+                    run.bold=i==0 or v in ("Aprovado","Reprovado")
+                    run.font.color.rgb=RGBColor.from_string("FFFFFF" if i==0 else VERMELHO if v=="Reprovado" else VERDE if v=="Aprovado" else AZUL)
+        else:
+            pp=doc.add_paragraph(style={"titulo":"Title","h":"Heading 1","sub":"Heading 2"}.get(tipo,"Normal"))
+            rr=pp.add_run(item)
+            if tipo=="titulo":
+                rr.font.color.rgb=RGBColor.from_string("172C34")
+            if tipo=="status":
+                rr.bold=True
+                rr.font.color.rgb=RGBColor.from_string(VERDE if item.startswith("APROVADO") else VERMELHO)
+    out=BytesIO()
+    doc.save(out)
+    return out.getvalue()
