@@ -24,10 +24,31 @@ def png(fig):
     return out.getvalue()
 
 
+def cota_v(ax,x,y0,y1,origem,rotulo,alinha="left"):
+    """Linhas de extensão e traços nas extremidades funcionam também para vãos curtos."""
+    cor="#344e59"
+    ax.plot([x,x],[y0,y1],lw=.8,color=cor)
+    for y in (y0,y1):
+        ax.plot([origem,x],[y,y],lw=.55,ls=":",color=cor)
+        ax.plot(x,y,marker=(2,0,130),ms=7,color=cor,mew=1)
+    ax.annotate(rotulo,(x,(y0+y1)/2),xytext=(4 if alinha=="left" else -4,0),
+                textcoords="offset points",va="center",ha=alinha,fontsize=8,color=cor,
+                bbox=dict(facecolor="white",alpha=.91,edgecolor="none",pad=.5))
+
+
+def cota_h(ax,x0,x1,y,base,rotulo):
+    for x in (x0,x1):
+        ax.plot([x,x],[base,y],lw=.6,ls=":",color=TEXTO)
+        ax.plot(x,y,marker=(2,0,130),ms=7,color=TEXTO,mew=1)
+    ax.plot([x0,x1],[y,y],color=TEXTO,lw=.8)
+    ax.annotate(rotulo,((x0+x1)/2,y),xytext=(0,-3),textcoords="offset points",
+                ha="center",va="top",fontsize=8,color=TEXTO)
+
+
 def secao(c):
     p=c.perfil
-    fig=Figure(figsize=(8,3.65),layout="constrained")
-    ax,dados=fig.subplots(1,2,gridspec_kw={"width_ratios":[1.6,1]})
+    fig=Figure(figsize=(8.5,4.1),layout="constrained")
+    ax,dados=fig.subplots(1,2,gridspec_kw={"width_ratios":[3.4,1]})
     hf,topo=c.hf,c.altura_laje
     # Recorte em escala junto à viga. A largura efetiva integral é cotada no quadro.
     janela=max(p.bf*.9,p.d*.70)
@@ -50,22 +71,34 @@ def secao(c):
         x=(i-(c.pinos_linha-1)/2)*c.afast_transv
         ax.add_patch(Rectangle((x-c.diametro/2,0),c.diametro,c.altura_pino,facecolor=PINO))
         ax.add_patch(Rectangle((x-.8*c.diametro,c.altura_pino-.3*c.diametro),1.6*c.diametro,.3*c.diametro,facecolor=PINO))
-    xdim=-max(p.bf/2,-xe)-.09*p.d
-    ax.annotate("",(xdim,0),(xdim,-p.d),arrowprops=dict(arrowstyle="<->",color=TEXTO,lw=.9))
-    ax.text(xdim-.014*p.d,-p.d/2,n(p.d),rotation=90,va="center",ha="right",fontsize=9,color=TEXTO)
-    ax.set_xlim(min(xdim-p.d*.18,-janela),janela+p.d*.03)
-    ax.set_ylim(-p.d*1.08,max(topo,c.altura_pino)+.06*p.d)
+    folga=max(p.d,topo)*.12
+    xl=min(xe,-p.bf/2)-folga*.55
+    xr=max(xd,p.bf/2)+folga*.55
+    cota_v(ax,xl,-p.d,0,-p.bf/2,"d "+n(p.d),"right")
+    cota_v(ax,xl,0,topo,xe,"H "+n(topo),"right")
+    cota_v(ax,xr,0,hf,xd,"hF "+n(hf))
+    cota_v(ax,xr,hf,topo,xd,"tc "+n(topo-hf))
+    ultimo=(c.pinos_linha-1)*c.afast_transv/2
+    xstud=ultimo+c.diametro*.9+folga*.3
+    cota_v(ax,xstud,0,c.altura_pino,ultimo+c.diametro/2,"stud "+n(c.altura_pino))
+    ax.annotate(f"Ø{c.diametro:g}",(ultimo-c.diametro/2,c.altura_pino*.52),
+                xytext=(-24,17),textcoords="offset points",ha="right",size=8,color=PINO,
+                arrowprops=dict(arrowstyle="->",lw=.8,color=PINO))
+    ax.set_xlim(xl-folga*2.1,max(xr+folga*2.1,xstud+folga*2.2))
+    ax.set_ylim(-p.d*1.08,max(topo,c.altura_pino)+folga)
     dados.text(.0,.96,"SEÇÃO TRANSVERSAL",fontsize=10,weight="bold",color=ACO,va="top")
     for j,(tit,val) in enumerate([
         ("Largura efetiva E + D",f"{n(be)} + {n(bd)} mm"),
         ("Mesa / alma",f"bf {n(p.bf)}   tf {n(p.tf)}   tw {n(p.tw)} mm"),
         ("Laje / nervura / capa",f"{n(topo)} / {n(hf)} / {n(topo-hf)} mm"),
         ("Pinos por estação",f"{c.pinos_linha} × Ø{c.diametro:g} mm  ·  h = {n(c.altura_pino)} mm"),
+        ("Largura da nervura bF",f"{n(c.bf_nervura)} mm"),
+        ("Projeção / cobrimento",f"{n(c.altura_pino-hf)} / {n(topo-c.altura_pino)} mm"),
         ("Nervuras em relação à viga","Paralelas" if c.paralelo else "Perpendiculares")]):
-        y=.80-j*.163
+        y=.84-j*.125
         dados.text(0,y,tit,fontsize=8,color="#536970")
-        dados.text(0,y-.073,val,fontsize=9,color=TEXTO)
-    fig.text(.02,-.012,"Corte local pelo pino. Contorno da nervura e posição transversal dos pinos esquemáticos.",size=8,color=TEXTO)
+        dados.text(0,y-.056,val,fontsize=9,color=TEXTO)
+    fig.text(.02,-.012,"Cotas em mm. H = laje total · hF = nervura · tc = capa · stud = altura após a solda.",size=8,color=TEXTO)
     return png(fig)
 
 
@@ -89,12 +122,13 @@ def longitudinal(c,r):
 
 def detalhe_deck(c,passo_nervuras):
     """Corte normal às nervuras no pino. Inclinações do trapézio são ilustrativas."""
-    fig=Figure(figsize=(8,2.15),layout="constrained")
+    fig=Figure(figsize=(8.5,3.4),layout="constrained")
     ax=fig.subplots()
     ax.axis("off")
     pitch=passo_nervuras
-    meio=min(c.bf_nervura,pitch*.88)/2
-    alarg=min(.25*meio,(pitch/2-meio)*.7)
+    representavel=c.bf_nervura<pitch
+    meio=c.bf_nervura/2 if representavel else .36*pitch
+    alarg=max(0,min(.25*meio,(pitch/2-meio)*.7))
     baixo,alto=meio-alarg,meio+alarg
     esq,dir=-.84*pitch,.84*pitch
     caminho=[]
@@ -102,18 +136,30 @@ def detalhe_deck(c,passo_nervuras):
         centro=k*pitch
         caminho.extend([(centro-alto,c.hf),(centro-baixo,0),(centro+baixo,0),(centro+alto,c.hf)])
     # Recorta o desenho ao meio de duas nervuras adjacentes.
-    xs,ys=zip(*caminho)
+    from numpy import interp
+    todos_x,todos_y=zip(*caminho)
+    corte=[(esq,interp(esq,todos_x,todos_y)),*((x,y) for x,y in caminho if esq<x<dir),(dir,interp(dir,todos_x,todos_y))]
+    xs,ys=zip(*corte)
     ax.fill_between(xs,ys,c.altura_laje,color=LAJE)
     ax.plot(xs,ys,color=ACO,lw=2)
     ax.plot(xs,[c.altura_laje]*len(xs),color=TRACO,lw=1)
     ax.add_patch(Rectangle((-baixo,-c.hf*.14),2*baixo,c.hf*.14,color=ACO))
     ax.add_patch(Rectangle((-c.diametro/2,0),c.diametro,c.altura_pino,facecolor=PINO))
     ax.add_patch(Rectangle((-.8*c.diametro,c.altura_pino-.3*c.diametro),1.6*c.diametro,.3*c.diametro,facecolor=PINO))
-    ax.set_xlim(esq,dir)
-    ax.set_ylim(-c.hf*.70,max(c.altura_laje,c.altura_pino)*1.35)
+    ax.set_xlim(esq-.30*pitch,dir+.30*pitch)
+    ax.set_ylim(-.32*pitch,max(c.altura_laje,c.altura_pino)+.23*pitch)
     ax.set_aspect("equal",adjustable="box")
-    ax.text(0,1.02,f"Passo das nervuras {n(pitch)} mm   ·   hF {n(c.hf)} mm   ·   pino instalado {n(c.altura_pino)} mm",
-            transform=ax.transAxes,color=TEXTO,fontsize=9)
-    ax.text(0,-.03,f"Projeção acima da fôrma {n(c.altura_pino-c.hf)} mm   ·   cobrimento {n(c.altura_laje-c.altura_pino)} mm",
-            transform=ax.transAxes,color=TEXTO,fontsize=9)
+    cota_v(ax,esq-.04*pitch,0,c.hf,-baixo,"hF "+n(c.hf),"right")
+    cota_v(ax,esq-.04*pitch,c.hf,c.altura_laje,esq,"tc "+n(c.altura_laje-c.hf),"right")
+    cota_v(ax,dir+.03*pitch,c.altura_pino,c.altura_laje,.8*c.diametro,"cob. "+n(c.altura_laje-c.altura_pino))
+    cota_v(ax,dir+.03*pitch,c.hf,c.altura_pino,.8*c.diametro,"proj. "+n(c.altura_pino-c.hf))
+    cota_v(ax,.33*pitch,0,c.altura_pino,.8*c.diametro,"stud "+n(c.altura_pino))
+    if representavel:
+        cota_h(ax,-meio,meio,-.115*pitch,c.hf/2,"bF "+n(c.bf_nervura))
+    else:
+        ax.text(0,-.13*pitch,"bF informada ≥ passo · conferir largura da nervura",ha="center",color=PINO,fontsize=9)
+    ax.annotate(f"Ø{c.diametro:g}",(-c.diametro/2,c.altura_pino*.66),xytext=(-26,13),
+                textcoords="offset points",fontsize=9,color=PINO,ha="right",
+                arrowprops=dict(arrowstyle="->",color=PINO,lw=.8))
+    fig.text(.02,.012,f"Cotas em mm. Passo das nervuras {n(pitch)} mm. A inclinação da chapa é esquemática.",size=8,color=TEXTO)
     return png(fig)

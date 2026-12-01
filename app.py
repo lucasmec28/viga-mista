@@ -300,12 +300,13 @@ def exibir(form):
                  "construção":checks_obra if checar_obra else None,"Ma_Rd_FLA_kNm":mra,"momentos_ELS_kNm":momentos,"verificações_complementares":pendencias}
         st.subheader("Arquivos do caso")
         baixar_json(dados)
-        nivel=st.radio("Memória de cálculo",["Simplificada","Detalhada"],horizontal=True)
-        blocos=conteudo(caso,r,checks,dados,pendencias,(corte,elevacao,nervura),nivel=="Detalhada")
+        nivel=st.radio("Memória de cálculo",["Simplificada","Detalhada","Completa"],horizontal=True)
+        blocos=conteudo(caso,r,checks,dados,pendencias,(corte,elevacao,nervura),nivel)
         arq=f"{arquivo_base}_MC_{nivel.lower()}"
         cpdf,cdocx=st.columns(2)
-        cpdf.download_button("Baixar memória em PDF",partial(pdf,blocos),arq+".pdf","application/pdf",on_click="ignore")
-        cdocx.download_button("Baixar memória em Word",partial(word,blocos),arq+".docx",
+        if nivel!="Completa":
+            cpdf.download_button("Baixar memória em PDF",partial(pdf,blocos),arq+".pdf","application/pdf",on_click="ignore")
+        (cpdf if nivel=="Completa" else cdocx).download_button("Baixar memória em Word",partial(word,blocos),arq+".docx",
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",on_click="ignore")
 
 

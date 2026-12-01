@@ -1,6 +1,6 @@
 # Viga mista LRO
 
-Verificador Streamlit em português para viga de piso I duplamente simétrica, prismática, biapoiada, de alma cheia compacta, com steel deck e pinos de cabeça soldados através da fôrma. ABNT NBR 8800:2024 com a Errata 1 de 25/02/2025. Versão 0.2.0.
+Verificador Streamlit em português para viga de piso I duplamente simétrica, prismática, biapoiada, de alma cheia compacta, com steel deck e pinos de cabeça soldados através da fôrma. ABNT NBR 8800:2024 com a Errata 1 de 25/02/2025. Versão 0.3.0.
 
 ## Execução
 
@@ -42,8 +42,8 @@ O teste numérico independente usa a viga W460×52 apresentada em [Vigas mistas 
 
 ## Arquivos do caso e memórias de cálculo
 
-Use **Abrir caso em JSON** no início do formulário. **Resultados e Robot → Arquivos do caso** exporta os dados editáveis e oferece memórias simplificadas e detalhadas em PDF e Word. A importação recalcula as verificações atuais. O formato 0.1.0 é recuperado em kN e kN·m e sinaliza os campos cuja origem não constava no arquivo antigo.
+Use **Abrir caso em JSON** no início do formulário. **Resultados e Robot → Arquivos do caso** exporta os dados editáveis e permite baixar três memórias em Word. A simplificada reúne os dados e os critérios governantes ou reprovados. A detalhada acrescenta figuras, etapas de cálculo e a tabela de verificações. A completa desenvolve as equações aplicadas ao caso em formato nativo do Word, com expressão simbólica, substituição numérica, resultado e unidade. Os textos usam Times New Roman 12 pt e as tabelas 10 pt. As versões simplificada e detalhada também permitem exportação em PDF. A importação recalcula as verificações atuais. O formato 0.1.0 é recuperado em kN e kN·m e sinaliza os campos cuja origem não constava no arquivo antigo.
 
-As figuras usam os dados do formulário. O corte da viga apresenta a largura efetiva em cada lado, o detalhe do deck mostra a projeção e o cobrimento do pino e a vista longitudinal reproduz as estações até os apoios. Os desenhos são esquemáticos para fins de cálculo.
+As figuras usam os dados do formulário. O corte da viga apresenta a largura efetiva em cada lado, as cotas indicam altura total, capa, nervura e altura instalada do stud. O detalhe do deck mostra também a largura da nervura, o diâmetro, a projeção e o cobrimento do pino e a vista longitudinal reproduz as estações até os apoios. Os desenhos são esquemáticos para fins de cálculo.
 
 A [conferência com o exemplo 1A do CBCA](docs/AUDITORIA_CBCA.md) documenta os resultados e as diferenças de critério frente à NBR 8800:2024.

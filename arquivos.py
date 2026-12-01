@@ -4,7 +4,7 @@ from math import isfinite
 
 from catalogos import BITOLAS, DECKS, PINOS
 
-VERSAO = "0.2.0"
+VERSAO = "0.3.0"
 FORMATO = "lro.viga-mista/1"
 LIMITE = 1_000_000
 

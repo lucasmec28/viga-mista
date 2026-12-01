@@ -1,0 +1,351 @@
+"""Equações editáveis do Word. As expressões são internas ao relatório."""
+import ast
+from dataclasses import dataclass
+from math import ceil, sqrt, pi
+from operator import add, sub, mul, truediv, pow
+
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.shared import Pt, RGBColor
+
+from calculo import E, GA, GC, GCS
+
+OPERACOES = {ast.Add: add, ast.Sub: sub, ast.Mult: mul, ast.Div: truediv, ast.Pow: pow}
+FUNCOES = {"min": min, "max": max, "sqrt": sqrt, "ceil": ceil}
+
+
+def avaliar(no, valores):
+    if isinstance(no, ast.Name):
+        return valores[no.id]
+    if isinstance(no, ast.Constant):
+        return no.value
+    if isinstance(no, ast.BinOp):
+        return OPERACOES[type(no.op)](avaliar(no.left,valores), avaliar(no.right,valores))
+    return FUNCOES[no.func.id](*(avaliar(arg,valores) for arg in no.args))
+
+
+def elemento(tag, *filhos):
+    el=OxmlElement("m:"+tag)
+    el.extend(filhos)
+    return el
+
+
+def texto(s):
+    # Texto literal evita que índices como “lim” sejam interpretados como operadores.
+    r=elemento("r",elemento("rPr",elemento("nor")))
+    prop=OxmlElement("w:rPr")
+    fontes=OxmlElement("w:rFonts")
+    for chave in ("ascii","hAnsi","eastAsia","cs"):
+        fontes.set(qn("w:"+chave),"Times New Roman")
+    tamanho=OxmlElement("w:sz")
+    tamanho.set(qn("w:val"),"24")
+    prop.extend((fontes,tamanho))
+    r.append(prop)
+    t=elemento("t")
+    t.set(qn("xml:space"),"preserve")
+    t.text=str(s)
+    r.append(t)
+    return r
+
+
+def numero(x):
+    if x==0: return "0"
+    return f"{x:.7g}".replace(".",",").replace("e+","E").replace("e-","E−")
+
+
+def simbolo(nome):
+    principal,sep,indice=nome.partition("_")
+    if not sep:
+        return texto(principal)
+    return elemento("sSub",elemento("e",texto(principal)),elemento("sub",texto(indice.replace("_",","))))
+
+
+def partes(no, valores=None):
+    if isinstance(no,ast.Name):
+        return [simbolo(no.id)] if valores is None else [texto(numero(valores[no.id]))]
+    if isinstance(no,ast.Constant):
+        return [texto(numero(no.value))]
+    if isinstance(no,ast.Call):
+        args=[partes(x,valores) for x in no.args]
+        nome=no.func.id
+        if nome=="sqrt":
+            oculto=elemento("degHide")
+            oculto.set(qn("m:val"),"1")
+            return [elemento("rad",elemento("radPr",oculto),elemento("deg"),elemento("e",*args[0]))]
+        if nome=="ceil":
+            return [texto("⌈"),*args[0],texto("⌉")]
+        itens=[texto("mín(" if nome=="min" else "máx(")]
+        for i,a in enumerate(args):
+            if i: itens.append(texto("; "))
+            itens.extend(a)
+        return itens+[texto(")")]
+    e,d=partes(no.left,valores),partes(no.right,valores)
+    if isinstance(no.op,ast.Div):
+        return [elemento("f",elemento("num",*e),elemento("den",*d))]
+    if isinstance(no.op,ast.Pow):
+        if isinstance(no.left,ast.BinOp):
+            e=[texto("("),*e,texto(")")]
+        return [elemento("sSup",elemento("e",*e),elemento("sup",*d))]
+    if isinstance(no.op,ast.Mult) and isinstance(no.left,ast.BinOp) and isinstance(no.left.op,(ast.Add,ast.Sub)):
+        e=[texto("("),*e,texto(")")]
+    if isinstance(no.right,ast.BinOp) and isinstance(no.right.op,(ast.Add,ast.Sub)) and isinstance(no.op,(ast.Sub,ast.Mult)):
+        d=[texto("("),*d,texto(")")]
+    op={ast.Mult:" · ",ast.Sub:" − ",ast.Add:" + "}[type(no.op)]
+    return [*e,texto(op),*d]
+
+
+@dataclass
+class Formula:
+    nome: str
+    expr: ast.AST
+    valores: dict
+    resultado: float
+    unidade: str
+
+
+def inserir_formula(doc, eq):
+    for numerica in (False,True):
+        p=doc.add_paragraph()
+        pf=p.paragraph_format
+        pf.keep_with_next=not numerica
+        pf.keep_together=True
+        pf.left_indent=Pt(12)
+        pf.space_before=Pt(1)
+        pf.space_after=Pt(5 if numerica else 1)
+        nos=[simbolo(eq.nome),texto(" = "),*partes(eq.expr,eq.valores if numerica else None)]
+        if numerica:
+            mostrado=numero(eq.resultado)
+            exato=float(mostrado.replace(",",".").replace("−","-"))==eq.resultado
+            nos.extend([texto(" = " if exato else " ≈ "),texto(mostrado),texto(" "+eq.unidade)])
+        p._p.append(elemento("oMath",*nos))
+
+
+def desenvolvimento(c,r,checks,meta):
+    p=c.perfil
+    blocos=[]
+    v=dict(L=c.vao,d=p.d,b_f=p.bf,t_f=p.tf,t_w=p.tw,h=p.h_plana,A_a=p.area,I_a=p.inercia,
+           f_y=c.fy,f_ck=c.fck,E_c=c.ec,E=E,γ_a=GA,γ_c=GC,γ_cs=GCS,H=c.altura_laje,h_F=c.hf,
+           d_s=c.diametro,h_s=c.altura_pino,f_u=c.fu_pino,π=pi,g=c.pinos_linha,
+           x_1=c.primeira,s=c.passo,x_M=c.x_max,M_Sd=c.msd,V_Sd=c.vsd,b_F=c.bf_nervura,
+           R_g=r["rg"],R_p=r["rp"],c_p=1. if c.escorada else .85,k_v=5.34)
+    def sec(t): blocos.append(("sub",t))
+    def nota(t): blocos.append(("p",t))
+    def eq(nome,expr,unidade=""):
+        arv=ast.parse(expr,mode="eval").body
+        usados={a.id:v[a.id] for a in ast.walk(arv) if isinstance(a,ast.Name) and a.id in v}
+        resultado=avaliar(arv,usados)
+        blocos.append(("eq",Formula(nome,arv,usados,resultado,unidade)))
+        v[nome]=resultado
+        return resultado
+    sec("Seção efetiva e materiais")
+    nota("Dimensões em mm, áreas em mm², inércias em mm⁴ e tensões em MPa. As forças resistentes são apresentadas em kN e os momentos em kN·m. Os valores exibidos são arredondados após o cálculo.")
+    linhas=[
+        ["Perfil I",f"d = {numero(p.d)} mm, h = {numero(p.h_plana)} mm, bf = {numero(p.bf)} mm, tf = {numero(p.tf)} mm, tw = {numero(p.tw)} mm"],
+        ["Aço e concreto",f"E = {numero(E)} MPa, Ec = {numero(c.ec)} MPa, fy = {numero(c.fy)} MPa, fck = {numero(c.fck)} MPa"],
+        ["Coeficientes de ponderação",f"γa = {numero(GA)}, γc = {numero(GC)}, γcs = {numero(GCS)}"],
+        ["Fôrma e capa",f"H = {numero(c.altura_laje)} mm, hF = {numero(c.hf)} mm, bF = {numero(c.bf_nervura)} mm"],
+        ["Stud após a solda",f"Ø{numero(c.diametro)} mm, hs = {numero(c.altura_pino)} mm, comprimento comercial = {numero(c.comprimento_comercial)} mm, fu = {numero(c.fu_pino)} MPa"]]
+    if meta.get("espessura_chapa_mm") is not None:
+        linhas.append(["Espessura nominal da fôrma",f"{numero(meta['espessura_chapa_mm'])} mm"])
+    blocos.append(("tbl",(["Grandeza","Dados adotados"],linhas,[.29,.71])))
+    dados=meta.get("formulario",{})
+    for lado,tag,lim in [("esquerdo","E",c.largura_esq),("direito","D",c.largura_dir)]:
+        criterio=dados.get("lado"+lado)
+        limites=["L/8"]
+        for prefixo,simb,div in [("Eixo a eixo até a viga","S","/2"),("Eixo até a borda","B","")]:
+            campo=f"{prefixo} • {lado} (mm)"
+            if campo in dados:
+                chave=f"{simb}_{tag}"
+                v[chave]=dados[campo]
+                limites.append(chave+div)
+        if len(limites)==1:
+            v["b_lim"]=lim
+            limites.append("b_lim")
+        eq("b_"+tag,"0" if criterio=="Sem laje" else "min("+",".join(limites)+")","mm")
+    eq("b","b_E+b_D","mm")
+    eq("t_c","H-h_F","mm")
+    nota("No perfil, d é a altura total, h é a altura plana da alma, tw é a espessura da alma e bf e tf são a largura e a espessura de cada mesa. Aa e Ia são a área e a inércia do perfil de aço.")
+    eq("λ","h/t_w")
+    eq("λ_comp","3.76*sqrt(E/f_y)")
+    eq("f_yd","f_y/γ_a","MPa")
+    eq("f_cd","f_ck/γ_c","MPa")
+    eq("η_c","min(1,(40/f_ck)**(1/3))")
+    eq("σ_c","0.85*η_c*f_cd","MPa")
+    sec("Conectores de cisalhamento e distribuição")
+    nota(f"Nervuras {'paralelas' if c.paralelo else 'perpendiculares'} à viga, {c.pinos_linha} pino(s) por estação. "
+         + (f"bF/hF = {c.bf_nervura/c.hf:.3f}. " if c.paralelo else f"Menor distância emh = {numero(c.emh)} mm. ")
+         +f"Coeficientes de grupo e posição segundo L.4.2.1: Rg = {numero(r['rg'])} e Rp = {numero(r['rp'])}.")
+    eq("A_cs","π*d_s**2/4","mm²")
+    eq("Q_c","A_cs*sqrt(f_ck*E_c)/(2*γ_cs*1000)","kN")
+    eq("Q_s","R_g*R_p*A_cs*f_u/(γ_cs*1000)","kN")
+    eq("Q_Rd","min(Q_c,Q_s)","kN")
+    eq("N_est","ceil((L-x_1)/s)","estações")
+    nota(f"Estações em xᵢ = x₁ + i · s, com i iniciando em zero e xᵢ < L. Primeiro centro em {numero(c.primeira)} mm, passo de {numero(c.passo)} mm e seção de momento máximo em {numero(c.x_max)} mm.")
+    v["N_E"]=r["ne"]//c.pinos_linha
+    v["N_D"]=r["nd"]//c.pinos_linha
+    nota("NE e ND contam as estações estritamente à esquerda e à direita da seção de momento máximo.")
+    eq("n_E","g*N_E","pinos")
+    eq("n_D","g*N_D","pinos")
+    eq("n","min(n_E,n_D)","pinos")
+    eq("n_total","g*N_est","pinos")
+    sec("Forças de equilíbrio e flexão positiva")
+    nota("Fa e Fc são os limites resistentes do aço e da capa. Ccd é a força transmitida ao concreto pelo trecho com menos conectores. Cad e Tad são as resultantes de compressão e tração no aço. Os momentos das resultantes são tomados em relação ao topo do perfil.")
+    eq("F_a","A_a*f_yd/1000","kN")
+    eq("F_c","σ_c*b*t_c/1000","kN")
+    eq("F_hd","min(F_a,F_c)","kN")
+    eq("n_int","ceil(F_hd/Q_Rd)","pinos por trecho")
+    eq("C_cd","min(n*Q_Rd,F_hd)","kN")
+    eq("η","C_cd/F_hd")
+    eq("a","1000*C_cd/(σ_c*b)","mm")
+    eq("A_ac","max(0,(A_a-1000*C_cd/f_yd)/2)","mm²")
+    eq("C_ad","A_ac*f_yd/1000","kN")
+    eq("T_ad","C_cd+C_ad","kN")
+    eq("A_f","b_f*t_f","mm²")
+    if v["A_ac"]<1e-8:
+        nota("Toda a seção de aço está tracionada. A profundidade a do bloco comprimido é medida a partir do topo da laje.")
+        eq("S_ac","0","mm³")
+    elif v["A_ac"]<=v["A_f"]:
+        nota("A linha neutra plástica corta a mesa superior. A profundidade yp é medida a partir da face superior do aço.")
+        eq("y_p","A_ac/b_f","mm")
+        eq("S_ac","A_ac*y_p/2","mm³")
+    else:
+        nota("A linha neutra plástica corta a alma. O momento estático da parte comprimida inclui a mesa superior e a faixa comprimida da alma.")
+        eq("A_wc","A_ac-A_f","mm²")
+        eq("y_p","t_f+A_wc/t_w","mm")
+        eq("S_ac","A_f*t_f/2+A_wc*(t_f+(y_p-t_f)/2)","mm³")
+    eq("M_a","f_yd*(A_a*d/2-2*S_ac)/1000000","kN·m")
+    eq("M_c","C_cd*(H-a/2)/1000","kN·m")
+    eq("M_Rd","M_a+M_c","kN·m")
+    sec("Grau mínimo de interação")
+    nota(f"As mesas têm áreas iguais. O parâmetro de assimetria é zero. Para a condição construtiva informada, cp = {numero(v['c_p'])}.")
+    eq("L_e","L/1000","m")
+    eq("c_r","max(0.7,M_Sd/M_Rd)")
+    eq("η_0","1-E/(580*f_y)*(0.75-0.030*L_e)")
+    eq("η_lim","0.4*c_r")
+    eq("η_mín","min(1,max(η_lim,c_p*c_r**2*η_0))")
+    sec("Cisalhamento vertical do perfil")
+    eq("A_w","d*t_w","mm²")
+    eq("λ_p","1.10*sqrt(k_v*E/f_y)")
+    eq("λ_r","1.37*sqrt(k_v*E/f_y)")
+    if v["λ"]<=v["λ_p"]:
+        nota("A esbeltez satisfaz λ ≤ λp. Aplica-se o ramo plástico.")
+        eq("C_v","1")
+    elif v["λ"]<=v["λ_r"]:
+        nota("A esbeltez satisfaz λp < λ ≤ λr. Aplica-se o ramo intermediário.")
+        eq("C_v","λ_p/λ")
+    else:
+        nota("A esbeltez supera λr. Aplica-se o ramo elástico.")
+        eq("C_v","1.24*(λ_p/λ)**2")
+    eq("V_Rd","C_v*0.60*A_w*f_yd/1000","kN")
+    eq("W_a","I_a/(d/2)","mm³")
+    for nome,fator in [("curta",1),("longa",3)]:
+        sec("Rigidez de "+nome+" duração")
+        nota("Coordenada vertical medida desde a face inferior do aço. O concreto participa apenas na zona comprimida.")
+        v["k"]=fator
+        eq("α","k*E/E_c")
+        eq("b_tr","b/α","mm")
+        eq("y_b","d+h_F","mm")
+        eq("y_t","d+H","mm")
+        eq("A_tr","b_tr*t_c","mm²")
+        eq("y_i","(A_a*d/2+A_tr*(y_b+t_c/2))/(A_a+A_tr)","mm")
+        if v["y_i"]>v["y_b"]:
+            nota("O eixo neutro intercepta a capa. A altura comprimida resulta do equilíbrio da seção fissurada.")
+            eq("D","y_t-d/2","mm")
+            eq("x","2*A_a*D/(A_a+sqrt(A_a**2+2*b_tr*A_a*D))","mm")
+            eq("y","y_t-x","mm")
+        else:
+            nota("A capa inteira está comprimida.")
+            eq("x","t_c","mm")
+            eq("y","y_i","mm")
+        eq("I_s","I_a+A_a*(y-d/2)**2","mm⁴")
+        eq("I_c","b_tr*x**3/12+b_tr*x*(y_t-x/2-y)**2","mm⁴")
+        eq("I_tr","I_s+I_c","mm⁴")
+        eq("I_ef","I_a+sqrt(η)*(I_tr-I_a)","mm⁴")
+        eq("W_tr","I_tr/y","mm³")
+        eq("W_ef","W_a+sqrt(η)*(W_tr-W_a)","mm³")
+        eq("I_cm","I_ef/10000","cm⁴")
+        eq("k_I","I_ef/I_a")
+        v["W_"+nome]=v["W_ef"]
+    if meta.get("costura"):
+        sec("Armadura de costura em duas superfícies d-d")
+        arm=meta["costura"]
+        v.update(A_t=arm["At_mm2_m"],f_ys=arm["fy_MPa"],ρ=arm["densidade_kg_m3"])
+        eq("k_b","2*max(b_E,b_D)/(b_E+b_D)")
+        eq("l_D","L-x_M","mm")
+        for lado,compr in [("E","x_M"),("D","l_D")]:
+            eq("F_"+lado,f"min(n_{lado}*Q_Rd,F_hd)","kN")
+            eq("v_"+lado,f"1000*k_b*F_{lado}/{compr}","kN/m")
+        eq("v_Sd","max(v_E,v_D)","kN/m")
+        eq("η_ρ","0.3+0.7*min(ρ,2400)/2400")
+        eq("a_cv","2*t_c","mm²/mm")
+        eq("f_ctk","0.21*f_ck**(2/3)","MPa")
+        eq("v_c","0.6*η_ρ*a_cv*f_ctk/γ_c","kN/m")
+        eq("v_s","2*A_t*f_ys/(1000*1.15)","kN/m")
+        eq("v_lim","0.2*η_ρ*a_cv*η_c*f_cd","kN/m")
+        eq("v_Rd","min(v_c+v_s,v_lim)","kN/m")
+        eq("A_mín","0.001*t_c*1000","mm²/m")
+    if meta.get("seções_críticas"):
+        sec("Conectores em seções críticas intermediárias")
+        v["M_FLA"]=meta["Ma_Rd_FLA_kNm"]
+        for x,m in meta["seções_críticas"]:
+            lado="E" if x<c.x_max else "D"
+            v["M_i"]=m
+            nota(f"Seção em x = {numero(x)} mm. Contagem a partir do apoio {'esquerdo' if lado=='E' else 'direito'}, até a seção crítica.")
+            if m<=v["M_FLA"]:
+                nota("O momento da seção é inferior ou igual à resistência informada do aço para FLA. O critério de distribuição nessa seção resulta em zero pinos exigidos.")
+            eq("n_p",f"ceil(n_{lado}*(M_i-M_FLA)/(M_Sd-M_FLA))" if m>v["M_FLA"] else "0","pinos")
+            v["N_i"]=sum(pos<x if lado=="E" else pos>x for pos in r["posicoes"])
+            eq("n_disp","g*N_i","pinos")
+    if meta.get("momentos_ELS_kNm"):
+        sec("Tensão de serviço na fibra inferior")
+        v["M_pré"],v["M_curta"],v["M_longa"]=meta["momentos_ELS_kNm"]
+        eq("σ","1000000*(M_pré/W_a+M_curta/W_curta+M_longa/W_longa)","MPa")
+    # Cada condição ativa contém a expressão do critério e os dois lados calculados.
+    sec("Verificações individuais")
+    nota("Cada critério é apresentado com seu limite de aceitação e a comparação numérica do caso. Os esforços de construção, a resistência à flexão do aço na montagem e a flecha relativa são dados da análise do projeto quando essas opções são usadas.")
+    v.update(L_com=c.comprimento_comercial,s_t=c.afast_transv,s_fix=c.passo_fix_forma,c_req=c.cob_req)
+    max_passo="min(8*H,915)" if not c.paralelo else "8*H"
+    min_larg="50+4*d_s*(g-1)" if c.paralelo and c.hf>=40 else "50"
+    expressoes={
+        "Momento positivo":("M_Sd","M_Rd"),"Cortante vertical":("V_Sd","V_Rd"),
+        "Grau mínimo de interação":("η_mín","η"),"Altura da nervura":("h_F","75"),
+        "Largura útil da nervura":(min_larg,"b_F"),"Diâmetro do fuste":("d_s","19"),
+        "Capa acima da fôrma":("50","H-h_F"),"Projeção do pino acima da fôrma":("40","h_s-h_F"),
+        "Cobrimento sobre a cabeça":("max(10,c_req)","H-h_s"),"Altura instalada mínima":("4*d_s","h_s"),
+        "Altura instalada × comprimento comercial":("h_s","L_com"),"Espaçamento longitudinal mínimo":("4*d_s","s"),
+        "Espaçamento longitudinal máximo":("s",max_passo),"Espaçamento transversal mínimo":("4*d_s","s_t"),
+        "Ocupação transversal pelos fustes":("(g-1)*s_t+d_s","b_f"),"Diâmetro × espessura da mesa":("d_s","2.5*t_f"),
+        "Fixações da fôrma contra arrancamento":("s_fix","450"),
+        "Costura • seção d-d • fluxo longitudinal":("v_Sd","v_Rd"),"Costura mínima em cada plano d-d":("A_mín","A_t"),
+        "Tração de serviço na mesa inferior":("σ","f_y"),"Flecha relativa informada":("δ_Robot","δ_lim"),
+        "Construção • cortante do aço":("V_obra","V_Rd"),"Construção • momento positivo":("M_obra","M_aço"),
+        "Construção • momento negativo":("M_obra","M_aço")}
+    for titulo,s,d,un,ref in checks:
+        a,b=("n_p","n_disp") if titulo.startswith("Conectores até x") else expressoes[titulo]
+        # Apenas os resultados desta linha são usados para as grandezas específicas da seção/fase.
+        vals=dict(v,n_p=s,n_disp=d,δ_Robot=s,δ_lim=d,V_obra=s,M_obra=s,M_aço=d)
+        blocos.append(("criterio",(titulo,ref,ast.parse(a,mode="eval").body,ast.parse(b,mode="eval").body,vals,s,d,un)))
+    sec("Utilização da viga em flexão e cisalhamento")
+    eq("U_M","100*M_Sd/M_Rd","%")
+    eq("U_V","100*V_Sd/V_Rd","%")
+    eq("U_viga","max(U_M,U_V)","%")
+    return blocos
+
+
+def inserir_criterio(doc,linha):
+    titulo,ref,a,b,v,s,d,un=linha
+    p=doc.add_paragraph()
+    p.paragraph_format.keep_with_next=True
+    p.add_run(titulo+" · "+ref).bold=True
+    for valores in (None,v):
+        par=doc.add_paragraph()
+        par.paragraph_format.keep_with_next=True
+        par.paragraph_format.left_indent=Pt(12)
+        # A forma simbólica é sempre a condição exigida. A linha numérica mostra a relação observada.
+        operador=" ≤ " if valores is None or s<=d+1e-9 else " > "
+        par._p.append(elemento("oMath",*partes(a,valores),texto(operador),*partes(b,valores)))
+    unidade="" if un=="fração" else " "+un
+    ok=s<=d+1e-9
+    p=doc.add_paragraph()
+    run=p.add_run(("APROVADO" if ok else "REPROVADO")+"   ·   "+numero(s)+(" ≤ " if ok else " > ")+numero(d)+unidade)
+    run.font.color.rgb=RGBColor.from_string("16634F" if ok else "9A3429")
