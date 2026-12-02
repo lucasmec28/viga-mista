@@ -60,5 +60,6 @@ class Interface(unittest.TestCase):
         for tag in ["Conferir esforços","Verificar a armadura","Inserir momentos","Conferir flecha","Há cargas concentradas"]:
             self.campo("checkbox",tag).check().run()
         self.assertFalse(self.app.exception)
+        self.campo("number_input","Construção • máximo |VSd|").set_value(15.).run()
         self.assertIn("Costura mínima em cada plano d-d",self.app.dataframe[0].value["Verificação"].values)
         self.assertIn("Construção • cortante do aço",self.app.dataframe[0].value["Verificação"].values)

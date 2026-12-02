@@ -1,4 +1,4 @@
-"""Viga biapoiada de alma cheia. Unidades internas: N, mm, MPa."""
+"""Viga de alma cheia com região de momento positivo. Unidades internas: N, mm, MPa."""
 from dataclasses import dataclass
 from math import ceil, floor, isfinite, pi, sqrt
 
@@ -105,6 +105,16 @@ class Caso:
     vsd: float  # kN, módulo
     x_max: float
     escorada: bool
+    nulo_esq: float = 0.0
+    nulo_dir: float | None = None
+
+    @property
+    def fim_positivo(self):
+        return self.vao if self.nulo_dir is None else self.nulo_dir
+
+    @property
+    def le_positivo(self):
+        return self.fim_positivo-self.nulo_esq
 
 
 @dataclass(frozen=True)
@@ -165,8 +175,10 @@ def verifica(c):
         raise ValueError("O módulo considera momento positivo e cortante em módulo.")
     if c.pinos_linha not in (1, 2, 3):
         raise ValueError("O arranjo admite uma a três linhas transversais de pinos por estação.")
+    if not 0 <= c.nulo_esq < c.x_max < c.fim_positivo <= c.vao:
+        raise ValueError('M máximo deve ficar entre os dois pontos de momento nulo, dentro do vão.')
     tc = c.altura_laje-c.hf
-    b = min(c.vao/8, c.largura_esq) + min(c.vao/8, c.largura_dir)
+    b = min(c.le_positivo/8, c.largura_esq) + min(c.le_positivo/8, c.largura_dir)
     if tc <= 0 or b <= 0:
         raise ValueError("Informe uma capa de concreto e uma largura colaborante positivas.")
     esbeltez = p.h_plana/p.tw
@@ -188,11 +200,11 @@ def verifica(c):
     if n_estacoes > 5000:
         raise ValueError("Confira o passo e o vão em milímetros.")
     posicoes = [c.primeira+i*c.passo for i in range(n_estacoes) if c.primeira+i*c.passo < c.vao]
-    ne = sum(x < c.x_max-1e-7 for x in posicoes)*c.pinos_linha
-    nd = sum(x > c.x_max+1e-7 for x in posicoes)*c.pinos_linha
+    ne = sum(c.nulo_esq+1e-7 < x < c.x_max-1e-7 for x in posicoes)*c.pinos_linha
+    nd = sum(c.x_max+1e-7 < x < c.fim_positivo-1e-7 for x in posicoes)*c.pinos_linha
     n = min(ne, nd)
     if n == 0:
-        raise ValueError("Cada trecho entre M máximo e o apoio precisa de pelo menos um conector.")
+        raise ValueError("Cada trecho entre M máximo e a seção de momento nulo precisa de pelo menos um conector.")
     fyd = c.fy/GA
     tensao_bloco = 0.85*min(1, (40/c.fck)**(1/3))*c.fck/GC
     fhd = min(p.area*fyd, tensao_bloco*b*tc)
@@ -202,12 +214,9 @@ def verifica(c):
     mrd = momento_plastico(p, fyd, comp, bloco, c.altura_laje)
     cr = max(0.7, c.msd/mrd)
     rho = p.rho
-    eta0 = 1-E/(580*c.fy)*(0.75-0.45*rho-(0.030-0.015*rho)*c.vao/1000)
+    eta0 = 1-E/(580*c.fy)*(0.75-0.45*rho-(0.030-0.015*rho)*c.le_positivo/1000)
     eta_min = min(1, max(0.4*cr*(1+0.8*rho), (1 if c.escorada else 0.85)*cr**2*eta0))
-    lp = 1.10*sqrt(5.34*E/c.fy)
-    lr = 1.37*sqrt(5.34*E/c.fy)
-    fator = 1 if esbeltez <= lp else (lp/esbeltez if esbeltez <= lr else 1.24*(lp/esbeltez)**2)
-    vrd = fator*0.60*p.d*p.tw*fyd/1000
+    vrd = cortante_aco(p,c.fy)
     checks = [
         ("Momento positivo", c.msd, mrd, "kN·m", "L.2.3.1.1"),
         ("Cortante vertical", c.vsd, vrd, "kN", "L.3 / 5.4.3"),
@@ -242,13 +251,13 @@ def verifica(c):
 
 def secao_critica(c, r, x, momento, mrd_fla):
     """L.4.3.1. Distribuição de conectores em trechos com força concentrada."""
-    if not 0 < x < c.vao or momento < 0 or momento > c.msd or mrd_fla <= 0:
-        raise ValueError("Confira posição, momentos da mesma combinação e resistência do aço à FLA.")
+    if not c.nulo_esq < x < c.fim_positivo or momento < 0 or momento > c.msd or mrd_fla <= 0:
+        raise ValueError("Confira posição dentro da região positiva, momentos da mesma combinação e resistência do aço à FLA.")
     if abs(x-c.x_max) < 1e-7:
         raise ValueError("A seção de momento máximo já é verificada no dimensionamento principal.")
     lado_esquerdo = x < c.x_max
     n = r["ne"] if lado_esquerdo else r["nd"]
-    disponiveis = sum(pos < x if lado_esquerdo else pos > x for pos in r["posicoes"])*c.pinos_linha
+    disponiveis = sum(c.nulo_esq+1e-7 < pos < x-1e-7 if lado_esquerdo else x+1e-7 < pos < c.fim_positivo-1e-7 for pos in r["posicoes"])*c.pinos_linha
     exigidos = 0 if momento <= mrd_fla else ceil(n*(momento-mrd_fla)/(c.msd-mrd_fla))
     return exigidos, disponiveis
 
@@ -260,10 +269,10 @@ def costura_transversal(c, r, at_metro, fys, densidade):
     if not 2000 <= densidade <= 2800 or at_metro < 0 or fys <= 0:
         raise ValueError("Confira a massa específica do concreto e os dados da armadura.")
     tc = r["tc"]
-    larguras = [min(c.vao/8,v) for v in (c.largura_esq,c.largura_dir)]
+    larguras = [min(c.le_positivo/8,v) for v in (c.largura_esq,c.largura_dir)]
     assimetria = 2*max(larguras)/sum(larguras)
     fluxo = []
-    for n, dist in [(r["ne"],c.x_max),(r["nd"],c.vao-c.x_max)]:
+    for n, dist in [(r["ne"],c.x_max-c.nulo_esq),(r["nd"],c.fim_positivo-c.x_max)]:
         transferida = min(n*r["q"],r["fhd"])*1000
         fluxo.append(assimetria*transferida/dist)
     eta_dens = 0.3+0.7*min(densidade,2400)/2400
@@ -288,3 +297,12 @@ def flecha_por_momentos(vao, inercias, momentos):
     for inercia, (m_uniforme, m_central) in zip(inercias, momentos, strict=True):
         parcelas.append(1e6*vao**2/(E*inercia)*(5*m_uniforme/48+m_central/12))
     return parcelas
+
+
+def cortante_aco(p, fy):
+    """Alma sem enrijecedores intermediários, kv=5,34. NBR 8800, 5.4.3."""
+    esbeltez = p.h_plana/p.tw
+    lp = 1.10*sqrt(5.34*E/fy)
+    lr = 1.37*sqrt(5.34*E/fy)
+    fator = 1 if esbeltez <= lp else (lp/esbeltez if esbeltez <= lr else 1.24*(lp/esbeltez)**2)
+    return fator*.60*p.d*p.tw*fy/GA/1000

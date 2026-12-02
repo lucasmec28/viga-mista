@@ -46,7 +46,7 @@ def cota_h(ax,x0,x1,y,base,rotulo):
                 ha="center",va="top",fontsize=8,color=TEXTO)
 
 
-def secao(c):
+def secao(c,largura_definida=True):
     p=c.perfil
     fig=Figure(figsize=(8.5,4.1),layout="constrained")
     ax,dados=fig.subplots(1,2,gridspec_kw={"width_ratios":[3.4,1]})
@@ -54,8 +54,9 @@ def secao(c):
     # Recorte em escala junto à viga. A largura efetiva integral é cotada no quadro.
     largura_aco=max(p.bf,p.bi)
     janela=max(largura_aco*.9,p.d*.70)
-    be=min(c.vao/8,c.largura_esq)
-    bd=min(c.vao/8,c.largura_dir)
+    limite=c.le_positivo/8 if largura_definida else janela
+    be=min(limite,c.largura_esq)
+    bd=min(limite,c.largura_dir)
     xe,xd=-min(be,janela),min(bd,janela)
     ax.set_aspect("equal")
     ax.axis("off")
@@ -90,7 +91,7 @@ def secao(c):
     ax.set_ylim(-p.d*1.08,max(topo,c.altura_pino)+folga)
     dados.text(.0,.96,"SEÇÃO TRANSVERSAL",fontsize=10,weight="bold",color=ACO,va="top")
     for j,(tit,val) in enumerate([
-        ("Largura efetiva E + D",f"{n(be)} + {n(bd)} mm"),
+        ("Largura efetiva E + D",f"{n(be)} + {n(bd)} mm" if largura_definida else "Aguardando pontos de M = 0"),
         ("Mesas b × t (sup. / inf.)",f"{n(p.bf)} × {n(p.tf)} / {n(p.bi)} × {n(p.ti)} mm"),
         ("Alma · espessura",f"{n(p.tw)} mm"),
         ("Laje / nervura / capa",f"{n(topo)} / {n(hf)} / {n(topo-hf)} mm"),
@@ -106,18 +107,26 @@ def secao(c):
 
 
 def longitudinal(c,r):
-    fig=Figure(figsize=(8,1.8),layout="constrained")
+    fig=Figure(figsize=(8,2.1),layout="constrained")
     ax=fig.subplots()
     ax.axis("off")
     ax.plot([0,c.vao],[0,0],lw=5,color=ACO,solid_capstyle="butt")
     ax.vlines(r["posicoes"],.10,.55,color=PINO,lw=1)
     ax.vlines(c.x_max,-.25,.83,color=TRACO,linestyles="dashed",lw=1.3)
     for x in (0,c.vao):
-        ax.plot(x,-.14,marker="^",ms=8,color=ACO)
+        if c.nulo_dir is None:
+            ax.plot(x,-.14,marker="^",ms=8,color=ACO)
+        else:
+            ax.vlines(x,-.28,.32,color=ACO,lw=3)
+    if c.nulo_dir is not None:
+        for x in (c.nulo_esq,c.fim_positivo):
+            ax.vlines(x,-.22,.7,color=ACO,ls=":",lw=1.4)
+            ax.annotate(f"M = 0 · {n(x)} mm",(x,.7),xytext=(0,4),textcoords="offset points",ha="center",fontsize=8)
+        ax.plot([c.nulo_esq,c.fim_positivo],[-.12,-.12],color=TRACO,lw=2)
     ax.text(c.x_max,.94,"M máximo",ha="center",fontsize=9,color=TRACO)
     ax.text(0,-.48,"A  ·  0 mm",ha="left",fontsize=9)
     ax.text(c.vao,-.48,f"B  ·  {n(c.vao)} mm",ha="right",fontsize=9)
-    ax.text(.5,-.16,f"{r['ne']} pinos à esquerda   ·   {r['nd']} à direita   ·   passo {n(c.passo)} mm",
+    ax.text(.5,-.16,f"{r['ne']} pinos entre o zero esquerdo e M+   ·   {r['nd']} entre M+ e o zero direito   ·   passo {n(c.passo)} mm",
             transform=ax.transAxes,ha="center",fontsize=9,color=TEXTO)
     ax.set(xlim=(-.06*c.vao,1.06*c.vao),ylim=(-.60,1.20))
     return png(fig)

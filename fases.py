@@ -1,0 +1,131 @@
+"""Resistência do perfil isolado e da seção fissurada. Comprimentos em mm, momentos em kN·m."""
+from math import ceil, isfinite, pi, sqrt
+
+from calculo import E, GA
+from propriedades_gerdau import TORSOES
+
+G = 77_000.0
+CONTINUA = "Mesa comprimida continuamente contida"
+CENTRO = "Lb • cargas na meia altura ou momentos de extremidade"
+TOPO = "Lb • carga transversal acima da meia altura"
+TRACIONADA = "Lb • mesa superior tracionada contida, inferior livre (5.4.2.4 a)"
+CRITICO = "Mcr da análise de estabilidade"
+EXTERNO = "MRd do perfil verificado no projeto"
+METODOS = [CENTRO, TOPO, CONTINUA, CRITICO, EXTERNO]
+UNIFORME = "Carga uniforme no vão inteiro, momentos de extremidade nulos"
+CENTRAL = "Carga concentrada no meio do vão, momentos de extremidade nulos"
+GERAL = "Diagrama e coeficientes do trecho conforme análise de estabilidade"
+
+
+def positivo(valor, nome):
+    if valor is None or not isfinite(valor) or valor <= 0:
+        raise ValueError(f"Informe {nome} com valor positivo.")
+    return valor
+
+
+def propriedades(p, nome):
+    if p.bf != p.bi or p.tf != p.ti:
+        raise ValueError("O cálculo automático exige mesas iguais. Para mesas desiguais, selecione o MRd verificado no projeto.")
+    if nome in TORSOES:
+        zx, iy, it, cw = TORSOES[nome]
+        return zx*1000, iy*1e4, it*1e4, cw*1e6
+    return (p.bf*p.tf*(p.d-p.tf) + p.tw*p.hw**2/4, p.iy_chapas,
+            (2*p.bf*p.tf**3+p.hw*p.tw**3)/3, p.bf**3*p.tf*(p.d-p.tf)**2/24)
+
+
+def resistencia_aco(p, nome, fy, metodo, *, lb=None, cb=1.0, c2=0.0, zg=0.0, mcr=None, mrd=None, m1=None, m2=None, mcl=None):
+    """FLT pela alternativa de D.2.1. O termo de altura de carga segue NCCI SN003b, k=kw=1."""
+    p.validar()
+    if metodo == EXTERNO:
+        positivo(mrd,"MRd do perfil")
+        teto = 1.5*p.inercia/max(p.yc,p.d-p.yc)*fy/(GA*1e6)
+        if p.bf==p.bi and p.tf==p.ti:
+            zx,_,_,_ = propriedades(p,nome)
+            teto = min(teto,zx*fy/(GA*1e6))
+        if mrd > teto+.005:
+            raise ValueError(f"MRd informado supera o limite da seção de aço ({teto:.2f} kN·m). Confira unidades, perfil e hipótese.")
+        return dict(metodo=metodo, mrd=mrd)
+    zx, iy, it, cw = propriedades(p, nome)
+    if p.bf/(2*p.tf) > .38*sqrt(E/fy) or p.h_plana/p.tw > 3.76*sqrt(E/fy):
+        raise ValueError("Mesa ou alma fora do domínio compacto do cálculo automático. Use o MRd de projeto incluindo FLM, FLA e FLT.")
+    mpl = zx*fy/1e6
+    limite = 1.5*(p.inercia/(p.d/2))*fy/1e6
+    dados = dict(metodo=metodo, zx=zx, iy=iy, it=it, cw=cw, mpl=mpl, limite=limite)
+    chi = 1.0
+    if metodo != CONTINUA:
+        if metodo in (CENTRO, TOPO, TRACIONADA):
+            if metodo == TRACIONADA:
+                if any(v is None or not isfinite(v) for v in (m1,m2,mcl)) or m1 >= 0 or m2 < m1 or mcl < m1:
+                    raise ValueError("M1 deve ser negativo e o de maior compressão na mesa livre. Confira M2 e MCL no trecho.")
+                cb = 3-2*m2/(3*m1)-8*mcl/(3*(m1+min(0,m2)))
+                dados.update(m1=m1,m2=m2,mcl=mcl)
+            positivo(lb,"Lb do trecho")
+            positivo(cb,"fator do diagrama de momentos")
+            if metodo in (CENTRO,TRACIONADA):
+                c2 = zg = 0.0
+            if not all(isfinite(v) and v >= 0 for v in (c2,zg)):
+                raise ValueError("O cálculo de carga superior requer altura e C2 não negativos.")
+            # SN003b, eq. (1), duplamente simétrica. Forma racional evita cancelamento.
+            termo = cw/iy+lb**2*G*it/(pi**2*E*iy)
+            ex = c2*zg
+            mcr = cb*pi**2*E*iy/lb**2*termo/(sqrt(termo+ex**2)+ex)/1e6
+            dados.update(lb=lb, cb=cb, c2=c2, zg=zg)
+        elif metodo != CRITICO:
+            raise ValueError("Selecione o método de estabilidade do trecho.")
+        positivo(mcr,"momento crítico elástico")
+        lam = sqrt(mpl/mcr)
+        chi = 1.0 if lam <= .4 else (1-.49*(lam-.4) if lam <= 1.4 else 1/lam**2)
+        dados.update(mcr=mcr, lam=lam)
+    dados.update(chi=chi, mrd=min(chi*mpl,limite)/GA)
+    return dados
+
+
+DIST_SIMPL = "Esbeltez simplificada • L.2.5.7"
+DIST_MCR = "Mcr com distorção • análise de estabilidade"
+
+
+def negativo_misto(c, r, nome, lado, area, fys, cobr_eixo, metodo, *, cdist=None, mcr=None):
+    """L.2.4/L.2.5. Perfil duplamente simétrico, LNP dentro da alma plana."""
+    p = c.perfil
+    zx, _, _, _ = propriedades(p, nome)
+    positivo(area,"área efetiva e ancorada")
+    positivo(fys,"resistência característica das barras")
+    if not 0 < cobr_eixo < c.altura_laje-c.hf:
+        raise ValueError("O eixo da armadura deve estar na capa acima das nervuras.")
+    fyd, fsd = c.fy/GA, fys/1.15
+    ts = area*fsd
+    desloc = ts/(2*p.tw*fyd)
+    desloc_k = area*fys/(2*p.tw*c.fy)
+    hp = p.h_plana+2*desloc
+    if max(desloc,desloc_k) > p.h_plana/2 or hp/p.tw > 3.76*sqrt(E/c.fy) or p.bf/(2*p.tf) > .38*sqrt(E/c.fy):
+        raise ValueError("A seção negativa está fora do domínio implementado de L.2.4.1. Confira a compacidade e a posição da linha neutra na alma plana.")
+    braco = p.d/2+c.altura_laje-cobr_eixo
+    msec = (fyd*(zx-p.tw*desloc**2)+ts*braco)/1e6
+    mcar = (c.fy*(zx-p.tw*desloc_k**2)+area*fys*braco)/1e6
+    dados = dict(metodo=metodo, area=area, fys=fys, cobr_eixo=cobr_eixo, zx=zx, ts=ts/1000,
+                 desloc=desloc, desloc_k=desloc_k, hp=hp, braco=braco, msec=msec, mcar=mcar)
+    if metodo == DIST_SIMPL:
+        positivo(cdist,"Cdist da tabela aplicável ao diagrama")
+        if not 1 <= cdist <= 2:
+            raise ValueError("Confira Cdist nas tabelas L.1/L.2 para análise elástica de viga contínua (1,00 a 2,00).")
+        if p.tf/p.tw > 3.5:
+            raise ValueError("tf/tw > 3,5. Use o Mcr da análise de estabilidade com distorção.")
+        ho = p.d-p.tf
+        lam = 2*sqrt(1+p.tw*ho/(4*p.bf*p.tf))*((c.fy/(E*cdist))**2*(ho/p.tw)**3*p.tf/p.bf)**.25
+        dados.update(cdist=cdist)
+    elif metodo == DIST_MCR:
+        positivo(mcr,"Mcr com distorção")
+        lam = sqrt(mcar/mcr)
+        dados.update(mcr=mcr)
+    else:
+        raise ValueError("Informe o método de estabilidade da seção mista negativa.")
+    chi = 1 if lam <= .4 else (.658**(lam**2) if lam<=1.5 else .877/lam**2)
+    if lado == "esquerdo":
+        ini, fim = 0, c.nulo_esq
+    elif lado == "direito":
+        ini, fim = c.fim_positivo, c.vao
+    else:
+        raise ValueError("Apoio inválido.")
+    n = c.pinos_linha*sum(ini+1e-7 < x < fim-1e-7 for x in r["posicoes"])
+    ineg=p.inercia+p.area*area*braco**2/(p.area+area)
+    return dict(**dados, ineg=ineg, lam=lam, chi=chi, mrd=chi*msec, pinos=n, exigidos=ceil(ts/(r["q"]*1000)))

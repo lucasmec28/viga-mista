@@ -4,7 +4,7 @@ from math import isfinite
 
 from catalogos import BITOLAS, DECKS, MODOS_BF, PINOS
 
-VERSAO = "0.4.1"
+VERSAO = "0.5.0"
 FORMATO = "lro.viga-mista/1"
 LIMITE = 1_000_000
 
@@ -29,7 +29,7 @@ def ler_caso(conteudo):
         avisos = ["Caso 0.1.0 recuperado em kN e kN·m. Confira as larguras por lado, a condição de borda e as fixações da fôrma. A versão anterior gravava as larguras efetivas, sem os critérios de origem. Flecha e cortante de construção foram recuperados com a precisão da tabela antiga."]
     else:
         raise ValueError("Formato de caso desconhecido. Use um JSON exportado pelo Viga Mista LRO.")
-    if not isinstance(campos, dict) or not campos or len(campos) > 350:
+    if not isinstance(campos, dict) or not campos or len(campos) > 650:
         raise ValueError("O formulário do arquivo está ausente ou é inválido.")
     for k,v in campos.items():
         if not isinstance(k,str) or len(k)>220 or type(v) not in (str, int, float, bool, type(None)):
@@ -68,6 +68,22 @@ def ler_caso(conteudo):
             campos.setdefault("posição_pino","Informar eₘₕ medido")
         if campos.get("Conferir flecha relativa obtida no Robot"):
             campos.setdefault("método_flecha","Informar flecha relativa do Robot")
+    if dados.get("versão") != VERSAO and "Vínculos da viga na fase final" not in campos:
+        campos["Vínculos da viga na fase final"] = "Biapoiada"
+        avisos.append("Este caso anterior usa vínculos biapoiados. Para uma principal engastada, selecione o vínculo e informe o diagrama do tramo.")
+        if campos.get("Conferir esforços da fase de concretagem com resistências do perfil isolado"):
+            unidade = campos.get("Unidade dos momentos","kN·m")
+            for sinal in ("positivo","negativo"):
+                pref = f"obra/{sinal}/0"
+                antigo = f"Construção • M {sinal} ({unidade}, módulo)"
+                if antigo in campos:
+                    campos[pref+"/msd/"+unidade] = campos.pop(antigo)
+                res = f"Construção • MRd {sinal} do aço ({unidade})"
+                if res in campos:
+                    campos[pref+"/estabilidade"] = "MRd do perfil verificado no projeto"
+                    campos[pref+"/mrd/"+unidade] = campos.pop(res)
+            if "Construção • máximo |VSd| (kN)" in campos:
+                campos["obra/vsd"] = campos.pop("Construção • máximo |VSd| (kN)")
     return campos, avisos
 
 

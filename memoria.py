@@ -45,7 +45,7 @@ def utilizacao(linha):
 
 
 def criterio_governante_viga(checks):
-    return max((linha for linha in checks if linha[0] in ("Momento positivo","Cortante vertical")),key=utilizacao)
+    return max((linha for linha in checks if (linha[0] in ("Momento positivo","Cortante vertical") or linha[0].startswith("Momento negativo • apoio"))),key=utilizacao)
 
 
 def grupo(linha):
@@ -56,7 +56,7 @@ def grupo(linha):
         return "Serviço"
     if nome.startswith("Costura"):
         return "Costura"
-    if ref.startswith("L.2.3") or nome=="Cortante vertical":
+    if nome.startswith("Momento negativo •") or ref.startswith("L.2.3") or nome=="Cortante vertical":
         return "Resistência da viga e interação"
     return "Conectores e geometria"
 
@@ -68,12 +68,12 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
     p=c.perfil
     governante=criterio_governante_viga(checks)
     falhas=[l for l in checks if l[1]>l[2]+1e-9]
-    status="REPROVADO" if falhas else "APROVADO"
+    status="REPROVADO" if falhas else ("PENDENTE" if meta.get("pendente") else "APROVADO")
     fonte="ABNT NBR 8800:2024 com Errata 1:2025"
     blocos=[("titulo","Memória de cálculo de viga mista"),
             ("p",f"{meta['viga']}  |  {nivel}  |  {fonte}"),
             ("status",f"{status} nas verificações executadas"),
-            ("p",f"Maior utilização entre flexão e cortante da viga: {governante[0]} · {num(governante[1])} / {num(governante[2])} = {num(utilizacao(governante))} ({num(utilizacao(governante)*100,1)}%). "
+            ("p",f"Maior utilização em flexão e cortante após a cura: {governante[0]} · {num(governante[1])} / {num(governante[2])} = {num(utilizacao(governante))} ({num(utilizacao(governante)*100,1)}%). "
                  f"{len(checks)-len(falhas)} de {len(checks)} critérios atendidos. As verificações complementares constam ao final."),
             ("h","Seção e dados de projeto"),("img",figuras[0])]
     entradas=[["Perfil e vão",f"{meta['perfil']}  ·  L = {num(c.vao,0)} mm"],
@@ -82,6 +82,29 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
               ["Conexão",f"{meta['pino']}  ·  fu = {num(c.fu_pino,0)} MPa  ·  {r['ne']} + {r['nd']} pinos nos trechos  ·  η = {num(100*r['eta'],1)}%"],
               ["Esforços de cálculo",f"MSd = {num(c.msd)} kN·m em x = {num(c.x_max,0)} mm  ·  |VSd| = {num(c.vsd)} kN"],
               ["Construção","Escorada conforme L.1.1.2 g" if c.escorada else "Aço solicitado antes da cura"]]
+    if meta.get("vinculo"):
+        entradas.append(["Vínculos finais",meta["vinculo"]])
+    if c.nulo_dir is not None:
+        entradas.append(["Região de momento positivo",f"Zeros em x = {num(c.nulo_esq)} e {num(c.fim_positivo)} mm. Le = {num(c.le_positivo)} mm."])
+    for t in meta.get("resistências_por_trecho",[]):
+        texto=[t["metodo"],f"mesa comprimida {t['mesa']}"]
+        for chave,rotulo,un in [("lb","Lb","mm"),("cb","C1/Cb",""),("c2","C2",""),("zg","zg","mm"),
+                                ("m1","M1","kN·m"),("m2","M2","kN·m"),("mcl","MCL","kN·m"),("mcr","Mcr","kN·m"),("area","As","mm²"),("fys","fys","MPa"),
+                                ("cobr_eixo","eixo da armadura desde o topo","mm"),("cdist","Cdist",""),
+                                ("lam","esbeltez reduzida",""),("chi","fator de redução",""),
+                                ("pinos","studs disponíveis",""),("exigidos","studs requeridos",""),
+                                ("mrd","MRd","kN·m")]:
+            if chave in t:
+                texto.append(f"{rotulo} = {num(t[chave])} {un}".rstrip())
+        if "diagrama" in t:
+            texto.append(t["diagrama"])
+        entradas.append([t["titulo"]," · ".join(texto)])
+    for chave,valor in meta.get("formulario",{}).items():
+        if chave.startswith("obra/") and "/msd/" in chave and valor==0:
+            _,sinal,i,_,_=chave.split("/")
+            entradas.append(["Concretagem",f"Momento {sinal} no trecho {int(i)+1} informado como zero."])
+    if meta.get("pendente"):
+        blocos.extend([("h","Dados pendentes das fases"),*(("p",v) for v in meta["pendente"])])
     if meta.get("criterio_bF"):
         entradas.append(["Nervura de concreto",f"bF adotada = {num(c.bf_nervura)} mm. {meta['criterio_bF']}"])
     if not c.paralelo:
@@ -121,7 +144,7 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
             q=pi*c.diametro**2/4
             lp=1.10*sqrt(5.34*200000/c.fy)
             descricoes=[
-                ("Largura efetiva • L.2.2.1",f"Limite L/8 = {num(c.vao/8)} mm por lado. Após os limites geométricos, b = {num(r['b'])} mm e tc = {num(r['tc'])} mm."),
+                ("Largura efetiva • L.2.2",f"Limite Le/8 = {num(c.le_positivo/8)} mm por lado. Após os limites geométricos, b = {num(r['b'])} mm e tc = {num(r['tc'])} mm."),
                 ("Propriedades de cálculo",f"fyd = fy/1,10 = {num(fyd)} MPa. fcd = fck/1,40 = {num(fcd)} MPa. Coeficiente ηc = {num(coef,3)}."),
                 ("Pino com cabeça • L.4.2.1",f"Acs = πd²/4 = {num(q)} mm². Rg = {num(r['rg'])}, Rp = {num(r['rp'])}, γcs = 1,25. "
                  f"0,5 Acs √(fck Ec)/γcs = {num(r['qc'])} kN. Rg Rp Acs fu/γcs = {num(r['qs'])} kN. O menor ramo dá QRd = {num(r['q'])} kN."),
@@ -191,7 +214,7 @@ def pdf(blocos):
             seq.append(tab)
         else:
             tam={"titulo":20,"h":13,"sub":10,"status":12,"p":9}[tipo]
-            cor=(VERDE if item.startswith("APROVADO") else VERMELHO) if tipo=="status" else AZUL
+            cor=(VERDE if item.startswith("APROVADO") else ("956315" if item.startswith("PENDENTE") else VERMELHO)) if tipo=="status" else AZUL
             seq.append(par(item,tam,cor,tipo!="p",7 if tipo in ("h","sub","status") else 0,4,tipo in ("h","sub","titulo")))
     def margem(canv,doc):
         canv.setFont("VigaSans",8)
@@ -276,7 +299,7 @@ def word(blocos):
                 rr.font.color.rgb=RGBColor.from_string("172C34")
             if tipo=="status":
                 rr.bold=True
-                rr.font.color.rgb=RGBColor.from_string(VERDE if item.startswith("APROVADO") else VERMELHO)
+                rr.font.color.rgb=RGBColor.from_string(VERDE if item.startswith("APROVADO") else ("956315" if item.startswith("PENDENTE") else VERMELHO))
     out=BytesIO()
     doc.save(out)
     return out.getvalue()

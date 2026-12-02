@@ -174,10 +174,12 @@ def desenvolvimento(c,r,checks,meta):
         nota("Aa e Ia são propriedades tabeladas do laminado. As mesas iguais situam o centroide na meia altura.")
         eq("y_a","d/2","mm")
     sec("Largura efetiva e resistência dos materiais")
+    v.update(x_E=c.nulo_esq,x_D=c.fim_positivo)
+    eq("L_pos","x_D-x_E","mm")
     dados=meta.get("formulario",{})
     for lado,tag,lim in [("esquerdo","E",c.largura_esq),("direito","D",c.largura_dir)]:
         criterio=dados.get("lado"+lado)
-        limites=["L/8"]
+        limites=["L_pos/8"]
         for prefixo,simb,div in [("Eixo a eixo até a viga","S","/2"),("Eixo até a borda","B","")]:
             campo=f"{prefixo} • {lado} (mm)"
             if campo in dados:
@@ -216,7 +218,7 @@ def desenvolvimento(c,r,checks,meta):
     nota(f"Estações em xᵢ = x₁ + i · s, com i iniciando em zero e xᵢ < L. Primeiro centro em {numero(c.primeira)} mm, passo de {numero(c.passo)} mm e seção de momento máximo em {numero(c.x_max)} mm.")
     v["N_E"]=r["ne"]//c.pinos_linha
     v["N_D"]=r["nd"]//c.pinos_linha
-    nota("NE e ND contam as estações estritamente à esquerda e à direita da seção de momento máximo.")
+    nota("NE e ND contam as estações entre M máximo e o ponto de momento nulo de cada lado, excluindo as extremidades.")
     eq("n_E","g*N_E","pinos")
     eq("n_D","g*N_D","pinos")
     eq("n","min(n_E,n_D)","pinos")
@@ -251,7 +253,7 @@ def desenvolvimento(c,r,checks,meta):
     eq("M_Rd","M_a+M_c","kN·m")
     sec("Grau mínimo de interação")
     nota(f"A assimetria considera a razão das áreas das mesas inferior e superior. Para a condição construtiva informada, cp = {numero(v['c_p'])}.")
-    eq("L_e","L/1000","m")
+    eq("L_e","L_pos/1000","m")
     eq("c_r","max(0.7,M_Sd/M_Rd)")
     eq("ρ_f","(b_i*t_i/(b_f*t_f)-1)/2")
     eq("η_0","1-E/(580*f_y)*(0.75-0.45*ρ_f-(0.030-0.015*ρ_f)*L_e)")
@@ -305,8 +307,9 @@ def desenvolvimento(c,r,checks,meta):
         arm=meta["costura"]
         v.update(A_t=arm["At_mm2_m"],f_ys=arm["fy_MPa"],ρ=arm["densidade_kg_m3"])
         eq("k_b","2*max(b_E,b_D)/(b_E+b_D)")
-        eq("l_D","L-x_M","mm")
-        for lado,compr in [("E","x_M"),("D","l_D")]:
+        eq("l_E","x_M-x_E","mm")
+        eq("l_D","x_D-x_M","mm")
+        for lado,compr in [("E","l_E"),("D","l_D")]:
             eq("F_"+lado,f"min(n_{lado}*Q_Rd,F_hd)","kN")
             eq("v_"+lado,f"1000*k_b*F_{lado}/{compr}","kN/m")
         eq("v_Sd","max(v_E,v_D)","kN/m")
@@ -324,11 +327,11 @@ def desenvolvimento(c,r,checks,meta):
         for x,m in meta["seções_críticas"]:
             lado="E" if x<c.x_max else "D"
             v["M_i"]=m
-            nota(f"Seção em x = {numero(x)} mm. Contagem a partir do apoio {'esquerdo' if lado=='E' else 'direito'}, até a seção crítica.")
+            nota(f"Seção em x = {numero(x)} mm. Contagem a partir do ponto de momento nulo {'esquerdo' if lado=='E' else 'direito'}, até a seção crítica.")
             if m<=v["M_FLA"]:
                 nota("O momento da seção é inferior ou igual à resistência informada do aço para FLA. O critério de distribuição nessa seção resulta em zero pinos exigidos.")
             eq("n_p",f"ceil(n_{lado}*(M_i-M_FLA)/(M_Sd-M_FLA))" if m>v["M_FLA"] else "0","pinos")
-            v["N_i"]=sum(pos<x if lado=="E" else pos>x for pos in r["posicoes"])
+            v["N_i"]=sum(c.nulo_esq+1e-7<pos<x-1e-7 if lado=="E" else x+1e-7<pos<c.fim_positivo-1e-7 for pos in r["posicoes"])
             eq("n_disp","g*N_i","pinos")
     if meta.get("momentos_ELS_kNm"):
         sec("Tensão de serviço na fibra inferior")
@@ -343,6 +346,63 @@ def desenvolvimento(c,r,checks,meta):
             nota("Fase "+fase+".")
             eq("δ_"+fase,"1000000*L**2/(E*I_j)*(5*M_u/48+M_p/12)","mm")
         eq("δ_ELS","δ_pré+δ_curta+δ_longa","mm")
+    from fases import CONTINUA, EXTERNO, DIST_MCR, DIST_SIMPL, G
+    for t in meta.get("resistências_por_trecho",[]):
+        sec(t["titulo"])
+        nota(t["metodo"]+". Mesa comprimida "+t["mesa"]+".")
+        if t["metodo"] == EXTERNO:
+            nota("MRd informado pelo projeto para o perfil e a condição de estabilidade deste trecho.")
+            continue
+        v["Z_x"] = t["zx"]
+        if t["metodo"] in (DIST_MCR,DIST_SIMPL):
+            v.update(A_s=t["area"],f_ys=t["fys"],c_s=t["cobr_eixo"])
+            eq("T_s","A_s*f_ys/1.15/1000","kN")
+            eq("e","1000*T_s/(2*t_w*f_yd)","mm")
+            eq("e_k","A_s*f_ys/(2*t_w*f_y)","mm")
+            eq("h_p","h+2*e","mm")
+            eq("z_s","d/2+H-c_s","mm")
+            eq("M_sec","(f_yd*(Z_x-t_w*e**2)+1000*T_s*z_s)/1000000","kN·m")
+            eq("M_k","(f_y*(Z_x-t_w*e_k**2)+A_s*f_ys*z_s)/1000000","kN·m")
+            eq("I_neg","I_a+A_a*A_s*z_s**2/(A_a+A_s)","mm⁴")
+            eq("n_req","ceil(T_s/Q_Rd)","pinos")
+            if t["metodo"] == DIST_MCR:
+                v["M_cr"]=t["mcr"]
+                eq("λ_dist","sqrt(M_k/M_cr)")
+            else:
+                v["C_dist"]=t["cdist"]
+                eq("h_o","d-t_f","mm")
+                eq("λ_dist","2*sqrt(1+t_w*h_o/(4*b_f*t_f))*((f_y/(E*C_dist))**2*(h_o/t_w)**3*t_f/b_f)**0.25")
+            expr = "1" if t["lam"]<=.4 else ("0.658**(λ_dist**2)" if t["lam"]<=1.5 else "0.877/λ_dist**2")
+            eq("χ_dist",expr)
+            eq("M_neg","χ_dist*M_sec","kN·m")
+        else:
+            v.update(I_y=t["iy"],I_t=t["it"],C_w=t["cw"],G=G)
+            if p.bf_inferior is not None:
+                eq("h_w","d-2*t_f","mm")
+                eq("Z_x","b_f*t_f*(d-t_f)+t_w*h_w**2/4","mm³")
+                eq("I_y","(2*t_f*b_f**3+h_w*t_w**3)/12","mm⁴")
+                eq("I_t","(2*b_f*t_f**3+h_w*t_w**3)/3","mm⁴")
+                eq("C_w","b_f**3*t_f*(d-t_f)**2/24","mm⁶")
+            eq("M_pl","Z_x*f_y/1000000","kN·m")
+            eq("M_lim","1.5*I_a*f_y/(d/2)/1000000","kN·m")
+            if "m1" in t:
+                v.update(M_1=t["m1"],M_2=t["m2"],M_CL=t["mcl"])
+                eq("C_b","3-2*M_2/(3*M_1)-8*M_CL/(3*(M_1+min(0,M_2)))")
+            if "lb" in t:
+                v.update(L_b=t["lb"],C_1=t["cb"],C_2=t["c2"],z_g=t["zg"])
+                eq("B","C_w/I_y+L_b**2*G*I_t/(π**2*E*I_y)","mm²")
+                eq("e_g","C_2*z_g","mm")
+                eq("M_cr","C_1*π**2*E*I_y/L_b**2*B/(sqrt(B+e_g**2)+e_g)/1000000","kN·m")
+            elif "mcr" in t:
+                v["M_cr"]=t["mcr"]
+                nota("Mcr é o momento crítico elástico informado para este trecho.")
+            if t["metodo"]==CONTINUA:
+                eq("χ_FLT","1")
+            else:
+                eq("λ_FLT","sqrt(M_pl/M_cr)")
+                expr = "1" if t["lam"]<=.4 else ("1-0.49*(λ_FLT-0.4)" if t["lam"]<=1.4 else "1/λ_FLT**2")
+                eq("χ_FLT",expr)
+            eq("M_perfil","min(χ_FLT*M_pl,M_lim)/γ_a","kN·m")
     # Cada condição ativa contém a expressão do critério e os dois lados calculados.
     sec("Verificações individuais")
     nota("Cada critério é apresentado com seu limite de aceitação e a comparação numérica do caso. Os esforços de construção, a resistência à flexão do aço na montagem e a flecha relativa são dados da análise do projeto quando essas opções são usadas.")
@@ -365,14 +425,20 @@ def desenvolvimento(c,r,checks,meta):
         "Construção • cortante do aço":("V_obra","V_Rd"),"Construção • momento positivo":("M_obra","M_aço"),
         "Construção • momento negativo":("M_obra","M_aço")}
     for titulo,s,d,un,ref in checks:
-        a,b=("n_p","n_disp") if titulo.startswith("Conectores até x") else expressoes[titulo]
+        a,b=("n_p","n_disp") if titulo.startswith("Conectores até x") else expressoes.get(titulo,("S_d","R_d"))
         # Apenas os resultados desta linha são usados para as grandezas específicas da seção/fase.
-        vals=dict(v,n_p=s,n_disp=d,δ_Robot=s,δ_lim=d,V_obra=s,M_obra=s,M_aço=d)
+        vals=dict(v,S_d=s,R_d=d,n_p=s,n_disp=d,δ_Robot=s,δ_lim=d,V_obra=s,M_obra=s,M_aço=d)
         blocos.append(("criterio",(titulo,ref,ast.parse(a,mode="eval").body,ast.parse(b,mode="eval").body,vals,s,d,un)))
     sec("Utilização da viga em flexão e cisalhamento")
     eq("U_M","100*M_Sd/M_Rd","%")
     eq("U_V","100*V_Sd/V_Rd","%")
-    eq("U_viga","max(U_M,U_V)","%")
+    usos=["U_M","U_V"]
+    for i,(rot,sol,res,_,_) in enumerate(l for l in checks if l[0].startswith("Momento negativo •")):
+        v.update(M_apoio=sol,R_apoio=res)
+        nome="U_apoio"+str(i+1)
+        eq(nome,"100*M_apoio/R_apoio","%")
+        usos.append(nome)
+    eq("U_viga","max("+",".join(usos)+")","%")
     return blocos
 
 
