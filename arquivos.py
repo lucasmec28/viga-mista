@@ -4,7 +4,7 @@ from math import isfinite
 
 from catalogos import BITOLAS, DECKS, PINOS
 
-VERSAO = "0.3.0"
+VERSAO = "0.4.0"
 FORMATO = "lro.viga-mista/1"
 LIMITE = 1_000_000
 
@@ -38,6 +38,27 @@ def ler_caso(conteudo):
             raise ValueError("O texto de um campo é inválido.")
         if type(v) in (int,float) and not -1e18 <= v <= 1e18:
             raise ValueError("Valor numérico fora do intervalo suportado.")
+    if campos.get("Perfil de aço") == "Entrada manual" and "Mesa bf (mm)" in campos:
+        legados = {"Mesa bf (mm)", "Mesa tf (mm)", "Alma tw (mm)", "Altura plana da alma h (mm)",
+                   "Área do perfil (cm²)", "Inércia de eixo forte (cm⁴)"}
+        novos = {"Largura da mesa inferior (mm)", "Largura da mesa superior (mm)",
+                 "Espessura da mesa inferior (mm)", "Espessura da mesa superior (mm)", "Espessura da alma (mm)"}
+        if not legados.issubset(campos) or novos.intersection(campos):
+            raise ValueError("Campos incompatíveis na descrição do perfil manual do arquivo anterior.")
+        bf = campos.pop("Mesa bf (mm)")
+        tf = campos.pop("Mesa tf (mm)")
+        campos["Espessura da alma (mm)"] = campos.pop("Alma tw (mm)")
+        for face in ("inferior","superior"):
+            campos[f"Largura da mesa {face} (mm)"] = bf
+            campos[f"Espessura da mesa {face} (mm)"] = tf
+        for chave in ("Altura plana da alma h (mm)", "Área do perfil (cm²)", "Inércia de eixo forte (cm⁴)"):
+            campos.pop(chave)
+        avisos.append("Perfil manual antigo importado com mesas iguais. Área, inércia e altura livre foram recalculadas pelas dimensões das chapas.")
+    if dados.get("versão") in ("0.1.0","0.2.0","0.3.0") or dados.get("formato")!=FORMATO:
+        if campos.get("Nervuras em relação à viga")=="Perpendiculares" and "Menor eₘₕ nos dois sentidos de cisalhamento (mm)" in campos:
+            campos.setdefault("posição_pino","Informar eₘₕ medido")
+        if campos.get("Conferir flecha relativa obtida no Robot"):
+            campos.setdefault("método_flecha","Informar flecha relativa do Robot")
     return campos, avisos
 
 

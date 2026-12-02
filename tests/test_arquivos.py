@@ -46,6 +46,7 @@ class Arquivos(unittest.TestCase):
             next(v for v in app.checkbox if v.label=="Inserir momentos de serviço por fase").check().run()
             next(v for v in app.number_input if v.label.startswith("Pós-cura de curta")).set_value(1200.0).run()
             next(v for v in app.checkbox if v.label.startswith("Conferir flecha")).check().run()
+            next(v for v in app.radio if v.label=="Como verificar a flecha").set_value("Informar flecha relativa do Robot").run()
             next(v for v in app.number_input if v.label.startswith("Flecha relativa compatível")).set_value(9.2).run()
             caso=download.call_args.args[1]
             antigo=app.session_state["ultimo_formulario"].copy()

@@ -44,6 +44,10 @@ def utilizacao(linha):
     return s/d
 
 
+def criterio_governante_viga(checks):
+    return max((linha for linha in checks if linha[0] in ("Momento positivo","Cortante vertical")),key=utilizacao)
+
+
 def grupo(linha):
     nome,_,_,_,ref=linha
     if nome.startswith("Construção"):
@@ -62,14 +66,14 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
     completa=nivel=="Completa"
     detalhada=nivel in ("Completa","Detalhada")
     p=c.perfil
-    governante=max((l for l in checks if l[0] in ("Momento positivo","Cortante vertical")),key=utilizacao)
+    governante=criterio_governante_viga(checks)
     falhas=[l for l in checks if l[1]>l[2]+1e-9]
     status="REPROVADO" if falhas else "APROVADO"
     fonte="ABNT NBR 8800:2024 com Errata 1:2025"
     blocos=[("titulo","Memória de cálculo de viga mista"),
             ("p",f"{meta['viga']}  |  {nivel}  |  {fonte}"),
             ("status",f"{status} nas verificações executadas"),
-            ("p",f"Maior utilização entre flexão e cortante da viga: {governante[0]} ({num(utilizacao(governante)*100,1)}%). "
+            ("p",f"Maior utilização entre flexão e cortante da viga: {governante[0]} · {num(governante[1])} / {num(governante[2])} = {num(utilizacao(governante))} ({num(utilizacao(governante)*100,1)}%). "
                  f"{len(checks)-len(falhas)} de {len(checks)} critérios atendidos. As verificações complementares constam ao final."),
             ("h","Seção e dados de projeto"),("img",figuras[0])]
     entradas=[["Perfil e vão",f"{meta['perfil']}  ·  L = {num(c.vao,0)} mm"],
@@ -78,6 +82,18 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
               ["Conexão",f"{meta['pino']}  ·  fu = {num(c.fu_pino,0)} MPa  ·  {r['ne']} + {r['nd']} pinos nos trechos  ·  η = {num(100*r['eta'],1)}%"],
               ["Esforços de cálculo",f"MSd = {num(c.msd)} kN·m em x = {num(c.x_max,0)} mm  ·  |VSd| = {num(c.vsd)} kN"],
               ["Construção","Escorada conforme L.1.1.2 g" if c.escorada else "Aço solicitado antes da cura"]]
+    if not c.paralelo:
+        pos=meta.get("posição_stud") or {}
+        valor=f"eₘₕ = {num(c.emh)} mm · Rp = {num(r['rp'])}"
+        if pos.get("w") is not None:
+            valor+=f" · largura a meia altura = {num(pos['w'])} mm · desvio do centro = {num(pos['eixo'])} mm"
+        entradas.append(["Posição do stud",valor])
+    flecha=meta.get("flecha_por_momentos")
+    if flecha:
+        entradas.append(["Flecha de serviço",f"Viga biapoiada · flecha no meio do vão = {num(sum(flecha['parcelas_mm']))} mm · limite de projeto = {num(flecha['limite_mm'])} mm"])
+    if p.bf_inferior is not None:
+        entradas.insert(2,["Perfil soldado",f"d = {num(p.d,1)} mm · tw = {num(p.tw)} mm · mesas b × t superior {num(p.bf,1)} × {num(p.tf)} mm e inferior {num(p.bi,1)} × {num(p.ti)} mm"])
+        entradas.insert(3,["Centroide e módulos",f"yCG = {num(p.yc)} mm desde a base · Iy = {num(p.iy_chapas/1e4,1)} cm⁴ · Wx,inf = {num(p.inercia/p.yc/1000)} cm³ · Wx,sup = {num(p.inercia/(p.d-p.yc)/1000)} cm³"])
     blocos.append(("tbl",(["Entrada","Valor adotado"],entradas,[.28,.72])))
     if detalhada:
         blocos.extend([("h","Distribuição dos conectores"),("img",figuras[1]),
@@ -108,7 +124,7 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
                  f"0,5 Acs √(fck Ec)/γcs = {num(r['qc'])} kN. Rg Rp Acs fu/γcs = {num(r['qs'])} kN. O menor ramo dá QRd = {num(r['q'])} kN."),
                 ("Interação • L.2.3.1.1.2",f"Fhd = mín(A fy,d; 0,85 ηc fcd b tc) = {num(r['fhd'])} kN. "
                  f"O trecho com menos pinos tem {min(r['ne'],r['nd'])}. η = mín(1; n QRd/Fhd) = {num(r['eta'],4)}. "
-                 f"Com mesas iguais, ρ = 0, cp = {num(cp)}, cr = {num(cr,3)} e ηmín = {num(r['eta_min'],4)}."),
+                 f"Com as áreas das mesas inferior e superior, ρ = {num(p.rho,4)}, cp = {num(cp)}, cr = {num(cr,3)} e ηmín = {num(r['eta_min'],4)}."),
                 ("Flexão positiva • L.2.3.1.1",f"Ccd = {num(comp)} kN. Bloco comprimido a = {num(r['bloco'])} mm. "
                  f"Compressão e tração no aço de {num(ca)} e {num(tac)} kN. "
                  + (f"A linha neutra plástica no aço está a {num(yp)} mm da face superior. " if ca>1e-8 else "Toda a seção de aço está tracionada. ")
@@ -126,6 +142,8 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
             if meta.get("costura"):
                 arm=meta["costura"]
                 descricoes.append(("Costura • planos d-d",f"At/s por plano = {num(arm['At_mm2_m'])} mm²/m, fy = {num(arm['fy_MPa'])} MPa e massa específica = {num(arm['densidade_kg_m3'])} kg/m³. A demanda considera a assimetria da largura efetiva. A resistência considera as duas superfícies com a altura da capa e despreza o crédito da chapa."))
+            if flecha:
+                descricoes.append(("Flecha de serviço por fases","Para cada fase, δ = 10⁶ L² (5 Mu/48 + Mp/12) / (E I), com L em mm e momentos em kN·m. Mu provém da carga uniforme e Mp da carga central. Parcelas pré-cura, curta e longa: "+", ".join(num(v)+" mm" for v in flecha['parcelas_mm'])+"."))
             for titulo,txt in descricoes:
                 blocos.extend([("sub",titulo),("p",txt)])
     blocos.append(("h","Verificações executadas"))

@@ -7,14 +7,14 @@ import streamlit as st
 
 from arquivos import VERSAO, FORMATO, Formulario, ImportacaoInvalida, ler_caso
 from figuras import secao, longitudinal, detalhe_deck
-from memoria import conteudo, pdf, word
-from calculo import Caso, Perfil, verifica, secao_critica, costura_transversal
-from catalogos import BITOLAS, DECKS, PINOS, CISER_SD, PESOS_MBP, GERDAU, DESENHO_MF, perfil_catalogo
+from memoria import conteudo, pdf, word, criterio_governante_viga, utilizacao
+from calculo import Caso, Perfil, verifica, secao_critica, costura_transversal, folgas_pino, flecha_por_momentos
+from catalogos import BITOLAS, SOB_ENCOMENDA, DECKS, PINOS, CISER_SD, PESOS_MBP, GERDAU, DESENHO_MF, perfil_catalogo
 
 st.set_page_config(page_title="Viga mista · LRO Engenharia", layout="wide")
 st.title("Verificação de viga mista")
 st.write("Viga I biapoiada com steel deck e pinos com cabeça · ABNT NBR 8800:2024, Errata 1:2025")
-st.caption("Seção duplamente simétrica, uniforme, de alma cheia compacta e sem furos. Flexão positiva no eixo forte, esforço cortante vertical e ELU normal. Os valores iniciais ilustram o preenchimento.")
+st.caption("Perfil I com alma centrada nas mesas, seção uniforme, de alma cheia compacta e sem furos. Flexão positiva no eixo forte, esforço cortante vertical e ELU normal. Os valores iniciais ilustram o preenchimento.")
 
 @st.cache_data(max_entries=32,show_spinner=False)
 def desenhar_secao(caso):
@@ -27,8 +27,8 @@ def desenhar_distribuicao(caso,posicoes,ne,nd):
 
 
 @st.cache_data(max_entries=32,show_spinner=False)
-def desenhar_nervura(caso,passo_nervuras):
-    return detalhe_deck(caso,passo_nervuras)
+def desenhar_nervura(caso,passo_nervuras,largura_mh=None,desvio=None):
+    return detalhe_deck(caso,passo_nervuras,largura_mh,desvio)
 
 
 def validar_importacao(form):
@@ -56,16 +56,30 @@ def exibir(form):
         a,b = st.columns(2)
         with a:
             st.subheader("Perfil e vão")
-            nome = form.selectbox("Perfil de aço", [*BITOLAS, "Entrada manual"])
+            opcoes = [*BITOLAS, "Entrada manual"]
+            nome = form.selectbox("Perfil de aço", opcoes,index=opcoes.index("W 310 × 38,7"))
             if nome == "Entrada manual":
-                dim = [campo(k,v,0.01) for k,v in zip(
-                    ["Altura d (mm)","Mesa bf (mm)","Alma tw (mm)","Mesa tf (mm)","Altura plana da alma h (mm)",
-                     "Área do perfil (cm²)","Inércia de eixo forte (cm⁴)"], BITOLAS["W 310 × 38,7"])]
-                p = Perfil(*dim[:5],dim[5]*100,dim[6]*10000)
+                st.caption("Perfil I soldado de três chapas, com a alma centrada nas mesas. Dimensões em mm.")
+                d = campo("Altura d (mm)",310,0.01)
+                bi = campo("Largura da mesa inferior (mm)",165,0.01)
+                bs = campo("Largura da mesa superior (mm)",165,0.01)
+                ti = campo("Espessura da mesa inferior (mm)",9.7,0.01)
+                ts = campo("Espessura da mesa superior (mm)",9.7,0.01)
+                tw = campo("Espessura da alma (mm)",5.8,0.01)
+                try:
+                    p = Perfil.soldado(d,bi,bs,ti,ts,tw)
+                except ValueError as erro:
+                    p = None
+                    st.error(str(erro))
+                else:
+                    st.write(f"**Propriedades calculadas** · A = {numero(p.area/100)} cm² · Ix = {numero(p.inercia/1e4)} cm⁴ · Iy = {numero(p.iy_chapas/1e4)} cm⁴")
+                    st.caption(f"Alma livre = {numero(p.hw)} mm · Centroide a {numero(p.yc)} mm da base · Wx,inf = {numero(p.inercia/p.yc/1000)} cm³ · Wx,sup = {numero(p.inercia/(p.d-p.yc)/1000)} cm³")
             else:
                 p = perfil_catalogo(nome)
                 st.caption(f"d = {p.d:g} mm · bf = {p.bf:g} mm · tw = {p.tw:g} mm · tf = {p.tf:g} mm · A = {p.area/100:g} cm² · Ia = {p.inercia/10000:g} cm⁴")
-                st.markdown(f"[Bitolas Gerdau]({GERDAU})")
+                if nome in SOB_ENCOMENDA:
+                    st.caption("Bitola sob encomenda na edição 11/2018.")
+                st.markdown(f"[Tabela de bitolas Gerdau · W e HP]({GERDAU})")
             vao = campo("Vão da viga entre eixos de apoio (mm)",6500,1)
             fy = campo("fy do perfil (MPa)",345,1)
             st.caption("Para cada lado, considere a viga vizinha e a borda livre quando ambas existirem. A largura efetiva inclui também o limite L/8.")
@@ -126,9 +140,22 @@ def exibir(form):
             instalado = campo("Altura do pino após a solda (mm) • dado de projeto",95,1,
                               ajuda="Comprimento instalado, medido da mesa à cabeça. Confirme a redução de comprimento para o sistema de soldagem.")
             cob = campo("Cobrimento superior requerido em projeto (mm)",10,10)
+            pos_stud = {}
             if not paralelo:
-                emh = campo("Menor eₘₕ nos dois sentidos de cisalhamento (mm)",45,0,
-                            ajuda="Distância da borda do fuste à alma da nervura a meia altura, medida no sentido da força.")
+                modo = form.radio("Posição do stud dentro da nervura",["Centrado","Deslocado do centro","Informar eₘₕ medido"],key="posição_pino")
+                if modo=="Informar eₘₕ medido":
+                    emh = campo("Menor eₘₕ nos dois sentidos de cisalhamento (mm)",45,0,
+                                ajuda="Meça da borda do fuste à parede da fôrma na metade da altura, no sentido do cisalhamento.")
+                else:
+                    usar_bf = form.checkbox("Usar bF como largura livre a meia altura",value=True)
+                    largura_mh = bf if usar_bf else campo("Largura livre da nervura na meia altura (mm)",bf,0.01)
+                    st.caption("Use bF quando ela corresponder à largura livre entre as paredes em hF/2. Confira no corte do deck e a posição no detalhe de soldagem.")
+                    desvio = 0 if modo=="Centrado" else campo("Desvio do eixo do stud em relação ao centro da nervura (mm)",0)
+                    esquerda,direita = folgas_pino(largura_mh,19,desvio)
+                    emh = min(esquerda,direita)
+                    pos_stud = {"w":largura_mh,"eixo":desvio}
+                    st.write(f"**eₘₕ = {numero(emh,1)} mm** · folgas {numero(esquerda,1)} e {numero(direita,1)} mm, medidas a {numero(hf/2,1)} mm do fundo.")
+                st.caption("L.4.2.1.3 · Figura L.13. A medida começa na lateral do fuste do stud Ø19 e termina na parede da fôrma, no sentido do cisalhamento.")
             else:
                 emh = 0
             st.caption("Soldagem através da fôrma. A qualificação do procedimento para a obra consta em L.4.1.")
@@ -205,11 +232,26 @@ def exibir(form):
             if serv:
                 for tag in ["Pré-cura no perfil","Pós-cura de curta duração","Pós-cura de longa duração"]:
                     momentos.append(campo(f"{tag} ({unid})",0,0,tag+unid)*conv)
-            flecha = form.checkbox("Conferir flecha relativa obtida no Robot")
+            st.subheader("Flecha de serviço (ELS)")
+            flecha = form.checkbox("Conferir flecha (ELS)",key="Conferir flecha relativa obtida no Robot")
+            momentos_flecha = []
             if flecha:
-                delta = campo("Flecha relativa compatível com a combinação (mm)",0)
+                metodo = form.radio("Como verificar a flecha",["Calcular pelos momentos de serviço","Informar flecha relativa do Robot"],key="método_flecha")
+                if metodo=="Calcular pelos momentos de serviço":
+                    st.caption("Viga biapoiada, com rigidez constante ao longo do vão em cada fase. Informe os momentos positivos no meio do vão da combinação de serviço da flecha. Separe por fase e origem da carga. Use zero nas parcelas ausentes.")
+                    for fase in ("Pré-cura no aço","Pós-cura de curta duração","Pós-cura de longa duração"):
+                        st.write(f"**{fase}**")
+                        uniforme,central = st.columns(2)
+                        with uniforme:
+                            mq = campo(f"M de carga uniforme em todo o vão · {fase} ({unid})",0,0,"flecha_q_"+fase+unid)
+                        with central:
+                            mp = campo(f"M de carga concentrada no centro · {fase} ({unid})",0,0,"flecha_p_"+fase+unid)
+                        momentos_flecha.append((mq*conv,mp*conv))
+                    st.caption("Para cargas fora do centro, escoras intermediárias ativas ou outro diagrama de momentos, use a flecha relativa do Robot para a combinação e os apoios reais.")
+                else:
+                    delta = campo("Flecha relativa compatível com a combinação (mm)",0)
+                    st.caption("Informe o deslocamento relativo à corda dos apoios, incluindo os incrementos por fase.")
                 delta_lim = campo("Limite aplicável à flecha verificada (mm)",vao/350,0.01)
-                st.caption("Use a deformada relativa à corda dos apoios, na mesma posição, incluindo os incrementos por fase e a retirada das escoras quando aplicável.")
     # O JSON moderno registra todos os campos ativos, incluindo as unidades originais.
     validar_importacao(form)
     st.session_state["ultimo_formulario"] = form.valores.copy()
@@ -220,14 +262,27 @@ def exibir(form):
         st.download_button("Exportar caso em JSON",json.dumps(dados,ensure_ascii=False,indent=2),
                            arquivo_base+".json","application/json",on_click="ignore")
 
+    if p is None:
+        with t4:
+            st.info("Confira as dimensões do perfil na guia Viga e laje para gerar o desenho e os resultados.")
+            baixar_json(caso_json)
+        return
+    caso = Caso(p,vao,fy,fck,ec,hf,altura,*larguras,bf,paralelo,19,fu,instalado,comercial,cob,
+                grupo,emh,passo,primeira,afast,sobre,fix,msd,vsd,xmax,escorada)
+    corte = desenhar_secao(caso)
+    nervura = desenhar_nervura(caso,pitch,pos_stud.get("w"),pos_stud.get("eixo"))
+    with t1:
+        st.image(corte,caption="Seção mista no eixo da estação de pinos",width="stretch")
+    with t2:
+        st.image(nervura,caption="Corte perpendicular às nervuras no pino. Inclinação da chapa e posição lateral esquemáticas.",width="stretch")
     with t4:
         if fu is None:
             st.info("Informe a resistência do pino CISER no campo do certificado para calcular.")
             baixar_json(caso_json)
-            st.stop()
-        caso = Caso(p,vao,fy,fck,ec,hf,altura,*larguras,bf,paralelo,19,fu,instalado,comercial,cob,
-                    grupo,emh,passo,primeira,afast,sobre,fix,msd,vsd,xmax,escorada)
+            return
         try:
+            if emh<0:
+                raise ValueError("O fuste intercepta a parede da nervura a meia altura. Confira a largura e o deslocamento do stud.")
             r = verifica(caso)
             checks = list(r["checks"])
             if costura:
@@ -242,29 +297,41 @@ def exibir(form):
             st.error(str(erro))
             baixar_json(caso_json)
             st.stop()
-        with t1:
-            corte = desenhar_secao(caso)
-            st.image(corte,caption="Seção mista no eixo da estação de pinos",width="stretch")
         with t2:
-            nervura = desenhar_nervura(caso,pitch)
-            st.image(nervura,caption="Corte perpendicular às nervuras no pino. Inclinação da chapa e posição lateral esquemáticas.",width="stretch")
             elevacao = desenhar_distribuicao(caso,r["posicoes"],r["ne"],r["nd"])
             st.image(elevacao,caption="Distribuição longitudinal das estações entre os apoios",width="stretch")
         if serv:
-            wa = p.inercia/(p.d/2)
+            wa = p.inercia/p.yc
             tensao = 1e6*sum(m/w for m,w in zip(momentos,[wa,r["curta"].wef,r["longa"].wef]))
             checks.append(("Tração de serviço na mesa inferior",tensao,fy,"MPa","L.1.2.3 / L.2.3.2"))
-        if flecha:
+        memoria_flecha = None
+        pendente_flecha = bool(momentos_flecha) and not any(q or pnt for q,pnt in momentos_flecha)
+        if pendente_flecha:
+            st.info("Preencha os momentos de serviço para concluir a verificação da flecha.")
+        elif flecha and momentos_flecha:
+            parcelas = flecha_por_momentos(vao,[p.inercia,r["curta"].ief,r["longa"].ief],momentos_flecha)
+            delta = sum(parcelas)
+            checks.append(("Flecha calculada por fases",delta,delta_lim,"mm","ELS / limite de projeto"))
+            memoria_flecha = dict(momentos_kNm=momentos_flecha,parcelas_mm=parcelas,limite_mm=delta_lim)
+            with t3:
+                st.write(f"**Flecha calculada = {numero(delta)} mm** · limite = {numero(delta_lim)} mm · **{'ATENDE' if delta<=delta_lim+1e-9 else 'NÃO ATENDE'}**")
+        elif flecha:
             checks.append(("Flecha relativa informada",delta,delta_lim,"mm","Anexo B / projeto"))
         atendem = all(sol <= disp+1e-9 for _,sol,disp,_,_ in checks)
         if atendem:
             st.success("APROVADO nas verificações executadas. Consulte os itens complementares abaixo.")
         else:
-            st.error("REPROVADO nas verificações executadas. Consulte os critérios que excederam os limites antes de adotar a rigidez.")
-        cols = st.columns(3)
-        for col, (rot, v, und) in zip(cols,[("MRd positivo",r["mrd"],"kN·m"),("QRd por pino",r["q"],"kN"),("Interação η",100*r["eta"],"%")]):
-            col.metric(rot, f"{numero(v,1)} {und}")
+            st.error("REPROVADO nas verificações executadas. Critérios que não atendem: "+" · ".join(criterio for criterio,s,d,_,_ in checks if s>d+1e-9)+".")
+        mr,qr,uso = st.columns(3)
+        mr.metric("MRd positivo",f"{numero(r['mrd'],1)} kN·m")
+        qr.metric("QRd por pino",f"{numero(r['q'],1)} kN")
+        governante = criterio_governante_viga(checks)
+        indice = utilizacao(governante)
+        uso.metric("Utilização máxima da viga · ELU final",numero(indice))
+        uso.caption(f"{governante[0]} · {numero(governante[1])} / {numero(governante[2])} = {numero(100*indice,1)} %")
+        st.write(f"Grau de interação aço–concreto η = **{numero(100*r['eta'],1)} %** · mínimo requerido = {numero(100*r['eta_min'],1)} %.")
         tabela = [{"Verificação":l,"Solicitante ou requerido":numero(s),"Resistente ou disponível":numero(d),"Unidade":u,
+                   "Razão":numero(utilizacao((l,s,d,u,ref))) if d>0 else ("∞" if s>d else "0,00"),
                    "Resultado":"Atende" if s<=d+1e-9 else "Não atende","Referência":ref} for l,s,d,u,ref in checks]
         st.dataframe(tabela,hide_index=True,width="stretch")
         st.subheader("Propriedades para o modelo de barras")
@@ -287,12 +354,13 @@ def exibir(form):
             pendencias[0] = "Conferir a ancoragem e disposição da armadura de costura. A checagem numérica se refere ao mecanismo d-d de viga interna."
         if not serv:
             pendencias.append("A tensão de serviço por fase depende dos momentos da combinação rara.")
-        if not flecha:
+        if not flecha or pendente_flecha:
             pendencias.append("A flecha depende da combinação ELS e dos incrementos de deslocamento no modelo.")
         st.write("**Verificações complementares para a memória de cálculo**")
         for item in pendencias:
             st.write("• "+item)
         dados = {**caso_json,"viga":obra,"norma":"NBR 8800:2024 + Errata 1:2025","perfil":nome,
+                 "flecha_por_momentos":memoria_flecha,"posição_stud":pos_stud,"utilização_ELU_viga":indice,"critério_ELU_viga":governante[0],
                  "deck":deck,"espessura_chapa_mm":esp,"pino":marca,"fonte_deck":fonte_deck,"fonte_pino":ficha["fonte"],
                  "entrada_mm_MPa_kNm_kN":asdict(caso),"verificações":tabela,"I_curta_cm4":r["curta"].ief/1e4,
                  "I_longa_cm4":r["longa"].ief/1e4,"estações_mm":r["posicoes"],"seções_críticas":criticas,
@@ -322,7 +390,7 @@ with st.expander("Abrir caso em JSON"):
             st.session_state["iniciais"]=iniciais
             st.session_state["revisao"]=st.session_state.get("revisao",0)+1
             st.session_state["avisos_importacao"]=avisos
-            st.session_state["conferir_json"]="legado" if avisos else "integral"
+            st.session_state["conferir_json"]="legado" if json.loads(arquivo.getvalue()).get("formato")!=FORMATO else "integral"
             st.rerun()
 if erro_importacao := st.session_state.pop("erro_importacao",None):
     st.error(erro_importacao)

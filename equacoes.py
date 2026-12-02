@@ -62,7 +62,10 @@ def simbolo(nome):
 
 def partes(no, valores=None):
     if isinstance(no,ast.Name):
-        return [simbolo(no.id)] if valores is None else [texto(numero(valores[no.id]))]
+        if valores is None:
+            return [simbolo(no.id)]
+        valor=valores[no.id]
+        return [texto("("+numero(valor)+")" if valor<0 else numero(valor))]
     if isinstance(no,ast.Constant):
         return [texto(numero(no.value))]
     if isinstance(no,ast.Call):
@@ -123,7 +126,7 @@ def inserir_formula(doc, eq):
 def desenvolvimento(c,r,checks,meta):
     p=c.perfil
     blocos=[]
-    v=dict(L=c.vao,d=p.d,b_f=p.bf,t_f=p.tf,t_w=p.tw,h=p.h_plana,A_a=p.area,I_a=p.inercia,
+    v=dict(L=c.vao,d=p.d,b_f=p.bf,t_f=p.tf,b_i=p.bi,t_i=p.ti,t_w=p.tw,y_a=p.yc,h=p.h_plana,A_a=p.area,I_a=p.inercia,
            f_y=c.fy,f_ck=c.fck,E_c=c.ec,E=E,γ_a=GA,γ_c=GC,γ_cs=GCS,H=c.altura_laje,h_F=c.hf,
            d_s=c.diametro,h_s=c.altura_pino,f_u=c.fu_pino,π=pi,g=c.pinos_linha,
            x_1=c.primeira,s=c.passo,x_M=c.x_max,M_Sd=c.msd,V_Sd=c.vsd,b_F=c.bf_nervura,
@@ -140,7 +143,7 @@ def desenvolvimento(c,r,checks,meta):
     sec("Seção efetiva e materiais")
     nota("Dimensões em mm, áreas em mm², inércias em mm⁴ e tensões em MPa. As forças resistentes são apresentadas em kN e os momentos em kN·m. Os valores exibidos são arredondados após o cálculo.")
     linhas=[
-        ["Perfil I",f"d = {numero(p.d)} mm, h = {numero(p.h_plana)} mm, bf = {numero(p.bf)} mm, tf = {numero(p.tf)} mm, tw = {numero(p.tw)} mm"],
+        ["Perfil I",f"d = {numero(p.d)} mm, h = {numero(p.h_plana)} mm, mesas superior/inferior = {numero(p.bf)} × {numero(p.tf)} / {numero(p.bi)} × {numero(p.ti)} mm, tw = {numero(p.tw)} mm"],
         ["Aço e concreto",f"E = {numero(E)} MPa, Ec = {numero(c.ec)} MPa, fy = {numero(c.fy)} MPa, fck = {numero(c.fck)} MPa"],
         ["Coeficientes de ponderação",f"γa = {numero(GA)}, γc = {numero(GC)}, γcs = {numero(GCS)}"],
         ["Fôrma e capa",f"H = {numero(c.altura_laje)} mm, hF = {numero(c.hf)} mm, bF = {numero(c.bf_nervura)} mm"],
@@ -148,6 +151,29 @@ def desenvolvimento(c,r,checks,meta):
     if meta.get("espessura_chapa_mm") is not None:
         linhas.append(["Espessura nominal da fôrma",f"{numero(meta['espessura_chapa_mm'])} mm"])
     blocos.append(("tbl",(["Grandeza","Dados adotados"],linhas,[.29,.71])))
+    if p.bf_inferior is not None:
+        sec("Propriedades do perfil soldado de três chapas")
+        nota("O eixo de referência horizontal passa pela face inferior do aço. Os índices i, w e f indicam mesa inferior, alma e mesa superior. As chapas são centradas na alma.")
+        eq("h_w","d-t_i-t_f","mm")
+        eq("A_i","b_i*t_i","mm²")
+        eq("A_wg","t_w*h_w","mm²")
+        eq("A_f","b_f*t_f","mm²")
+        eq("A_a","A_i+A_wg+A_f","mm²")
+        eq("y_inf","t_i/2","mm")
+        eq("y_web","t_i+h_w/2","mm")
+        eq("y_sup","d-t_f/2","mm")
+        eq("y_a","(A_i*y_inf+A_wg*y_web+A_f*y_sup)/A_a","mm")
+        eq("I_inf","b_i*t_i**3/12+A_i*(y_inf-y_a)**2","mm⁴")
+        eq("I_web","t_w*h_w**3/12+A_wg*(y_web-y_a)**2","mm⁴")
+        eq("I_sup","b_f*t_f**3/12+A_f*(y_sup-y_a)**2","mm⁴")
+        eq("I_a","I_inf+I_web+I_sup","mm⁴")
+        eq("I_y","(t_i*b_i**3+h_w*t_w**3+t_f*b_f**3)/12","mm⁴")
+        eq("W_sup","I_a/(d-y_a)","mm³")
+        eq("W_inf","I_a/y_a","mm³")
+    else:
+        nota("Aa e Ia são propriedades tabeladas do laminado. As mesas iguais situam o centroide na meia altura.")
+        eq("y_a","d/2","mm")
+    sec("Largura efetiva e resistência dos materiais")
     dados=meta.get("formulario",{})
     for lado,tag,lim in [("esquerdo","E",c.largura_esq),("direito","D",c.largura_dir)]:
         criterio=dados.get("lado"+lado)
@@ -164,7 +190,7 @@ def desenvolvimento(c,r,checks,meta):
         eq("b_"+tag,"0" if criterio=="Sem laje" else "min("+",".join(limites)+")","mm")
     eq("b","b_E+b_D","mm")
     eq("t_c","H-h_F","mm")
-    nota("No perfil, d é a altura total, h é a altura plana da alma, tw é a espessura da alma e bf e tf são a largura e a espessura de cada mesa. Aa e Ia são a área e a inércia do perfil de aço.")
+    nota("No perfil, d é a altura total, h é a altura plana da alma, tw é a espessura da alma e bf e tf são a largura e a espessura da mesa superior. Aa e Ia são a área e a inércia do perfil de aço.")
     eq("λ","h/t_w")
     eq("λ_comp","3.76*sqrt(E/f_y)")
     eq("f_yd","f_y/γ_a","MPa")
@@ -175,6 +201,13 @@ def desenvolvimento(c,r,checks,meta):
     nota(f"Nervuras {'paralelas' if c.paralelo else 'perpendiculares'} à viga, {c.pinos_linha} pino(s) por estação. "
          + (f"bF/hF = {c.bf_nervura/c.hf:.3f}. " if c.paralelo else f"Menor distância emh = {numero(c.emh)} mm. ")
          +f"Coeficientes de grupo e posição segundo L.4.2.1: Rg = {numero(r['rg'])} e Rp = {numero(r['rp'])}.")
+    pos=meta.get("posição_stud") or {}
+    if not c.paralelo and pos.get("w") is not None:
+        v.update(b_mh=pos["w"],e_s=pos["eixo"])
+        nota("A folga é medida da borda do fuste à parede da nervura na metade da altura. Adota-se o menor valor dos dois sentidos.")
+        eq("e_E","(b_mh-d_s)/2+e_s","mm")
+        eq("e_D","(b_mh-d_s)/2-e_s","mm")
+        eq("e_mh","min(e_E,e_D)","mm")
     eq("A_cs","π*d_s**2/4","mm²")
     eq("Q_c","A_cs*sqrt(f_ck*E_c)/(2*γ_cs*1000)","kN")
     eq("Q_s","R_g*R_p*A_cs*f_u/(γ_cs*1000)","kN")
@@ -213,15 +246,16 @@ def desenvolvimento(c,r,checks,meta):
         eq("A_wc","A_ac-A_f","mm²")
         eq("y_p","t_f+A_wc/t_w","mm")
         eq("S_ac","A_f*t_f/2+A_wc*(t_f+(y_p-t_f)/2)","mm³")
-    eq("M_a","f_yd*(A_a*d/2-2*S_ac)/1000000","kN·m")
+    eq("M_a","f_yd*(A_a*(d-y_a)-2*S_ac)/1000000","kN·m")
     eq("M_c","C_cd*(H-a/2)/1000","kN·m")
     eq("M_Rd","M_a+M_c","kN·m")
     sec("Grau mínimo de interação")
-    nota(f"As mesas têm áreas iguais. O parâmetro de assimetria é zero. Para a condição construtiva informada, cp = {numero(v['c_p'])}.")
+    nota(f"A assimetria considera a razão das áreas das mesas inferior e superior. Para a condição construtiva informada, cp = {numero(v['c_p'])}.")
     eq("L_e","L/1000","m")
     eq("c_r","max(0.7,M_Sd/M_Rd)")
-    eq("η_0","1-E/(580*f_y)*(0.75-0.030*L_e)")
-    eq("η_lim","0.4*c_r")
+    eq("ρ_f","(b_i*t_i/(b_f*t_f)-1)/2")
+    eq("η_0","1-E/(580*f_y)*(0.75-0.45*ρ_f-(0.030-0.015*ρ_f)*L_e)")
+    eq("η_lim","0.4*c_r*(1+0.8*ρ_f)")
     eq("η_mín","min(1,max(η_lim,c_p*c_r**2*η_0))")
     sec("Cisalhamento vertical do perfil")
     eq("A_w","d*t_w","mm²")
@@ -237,7 +271,7 @@ def desenvolvimento(c,r,checks,meta):
         nota("A esbeltez supera λr. Aplica-se o ramo elástico.")
         eq("C_v","1.24*(λ_p/λ)**2")
     eq("V_Rd","C_v*0.60*A_w*f_yd/1000","kN")
-    eq("W_a","I_a/(d/2)","mm³")
+    eq("W_a","I_a/y_a","mm³")
     for nome,fator in [("curta",1),("longa",3)]:
         sec("Rigidez de "+nome+" duração")
         nota("Coordenada vertical medida desde a face inferior do aço. O concreto participa apenas na zona comprimida.")
@@ -247,17 +281,17 @@ def desenvolvimento(c,r,checks,meta):
         eq("y_b","d+h_F","mm")
         eq("y_t","d+H","mm")
         eq("A_tr","b_tr*t_c","mm²")
-        eq("y_i","(A_a*d/2+A_tr*(y_b+t_c/2))/(A_a+A_tr)","mm")
+        eq("y_i","(A_a*y_a+A_tr*(y_b+t_c/2))/(A_a+A_tr)","mm")
         if v["y_i"]>v["y_b"]:
             nota("O eixo neutro intercepta a capa. A altura comprimida resulta do equilíbrio da seção fissurada.")
-            eq("D","y_t-d/2","mm")
+            eq("D","y_t-y_a","mm")
             eq("x","2*A_a*D/(A_a+sqrt(A_a**2+2*b_tr*A_a*D))","mm")
             eq("y","y_t-x","mm")
         else:
             nota("A capa inteira está comprimida.")
             eq("x","t_c","mm")
             eq("y","y_i","mm")
-        eq("I_s","I_a+A_a*(y-d/2)**2","mm⁴")
+        eq("I_s","I_a+A_a*(y-y_a)**2","mm⁴")
         eq("I_c","b_tr*x**3/12+b_tr*x*(y_t-x/2-y)**2","mm⁴")
         eq("I_tr","I_s+I_c","mm⁴")
         eq("I_ef","I_a+sqrt(η)*(I_tr-I_a)","mm⁴")
@@ -300,6 +334,15 @@ def desenvolvimento(c,r,checks,meta):
         sec("Tensão de serviço na fibra inferior")
         v["M_pré"],v["M_curta"],v["M_longa"]=meta["momentos_ELS_kNm"]
         eq("σ","1000000*(M_pré/W_a+M_curta/W_curta+M_longa/W_longa)","MPa")
+    flecha=meta.get("flecha_por_momentos")
+    if flecha:
+        sec("Flecha de serviço por superposição")
+        nota("Viga biapoiada e rigidez constante por fase. Mu é o momento no meio do vão devido à carga uniforme. Mp é o momento no meio do vão devido à carga central. As parcelas pertencem à mesma combinação de serviço.")
+        for fase,mi,ii in zip(("pré","curta","longa"),flecha["momentos_kNm"],(p.inercia,r["curta"].ief,r["longa"].ief),strict=True):
+            v.update(M_u=mi[0],M_p=mi[1],I_j=ii)
+            nota("Fase "+fase+".")
+            eq("δ_"+fase,"1000000*L**2/(E*I_j)*(5*M_u/48+M_p/12)","mm")
+        eq("δ_ELS","δ_pré+δ_curta+δ_longa","mm")
     # Cada condição ativa contém a expressão do critério e os dois lados calculados.
     sec("Verificações individuais")
     nota("Cada critério é apresentado com seu limite de aceitação e a comparação numérica do caso. Os esforços de construção, a resistência à flexão do aço na montagem e a flecha relativa são dados da análise do projeto quando essas opções são usadas.")
@@ -318,6 +361,7 @@ def desenvolvimento(c,r,checks,meta):
         "Fixações da fôrma contra arrancamento":("s_fix","450"),
         "Costura • seção d-d • fluxo longitudinal":("v_Sd","v_Rd"),"Costura mínima em cada plano d-d":("A_mín","A_t"),
         "Tração de serviço na mesa inferior":("σ","f_y"),"Flecha relativa informada":("δ_Robot","δ_lim"),
+        "Flecha calculada por fases":("δ_ELS","δ_lim"),
         "Construção • cortante do aço":("V_obra","V_Rd"),"Construção • momento positivo":("M_obra","M_aço"),
         "Construção • momento negativo":("M_obra","M_aço")}
     for titulo,s,d,un,ref in checks:

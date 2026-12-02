@@ -16,18 +16,64 @@ class Perfil:
     area: float
     inercia: float
 
+    # bf e tf designam a mesa superior. No catálogo ambas as mesas são iguais.
+    bf_inferior: float | None = None
+    tf_inferior: float | None = None
+
+    @property
+    def bi(self):
+        return self.bf if self.bf_inferior is None else self.bf_inferior
+
+    @property
+    def ti(self):
+        return self.tf if self.tf_inferior is None else self.tf_inferior
+
+    @property
+    def hw(self):
+        return self.d - self.tf - self.ti
+
+    @property
+    def yc(self):
+        """Centroide medido a partir da face inferior do aço, em mm."""
+        if self.bf == self.bi and self.tf == self.ti:
+            return self.d / 2
+        return propriedades_chapas(self.d, self.bi, self.bf, self.ti, self.tf, self.tw)[1]
+
+    @property
+    def rho(self):
+        return 0.5 * (self.bi * self.ti / (self.bf * self.tf) - 1)
+
+    @classmethod
+    def soldado(cls, d, bi, bs, ti, ts, tw):
+        area, _, ix = propriedades_chapas(d, bi, bs, ti, ts, tw)
+        return cls(d, bs, tw, ts, d-ti-ts, area, ix, bi, ti)
+
+    @property
+    def iy_chapas(self):
+        return (self.ti*self.bi**3 + self.hw*self.tw**3 + self.tf*self.bf**3) / 12
+
     def validar(self):
-        if not all(isfinite(v) and v > 0 for v in vars(self).values()):
+        area_chapas, _, i_chapas = propriedades_chapas(self.d, self.bi, self.bf, self.ti, self.tf, self.tw)
+        if not all(isfinite(v) and v > 0 for v in (self.h_plana, self.area, self.inercia)):
             raise ValueError("Informe dimensões e propriedades positivas para o perfil.")
-        altura_alma = self.d - 2 * self.tf
-        if self.tw >= self.bf or altura_alma <= 0 or self.h_plana > altura_alma + 1:
+        if self.h_plana > self.hw + 1:
             raise ValueError("Confira a altura plana da alma, as mesas e as espessuras.")
-        area_chapas = 2 * self.bf * self.tf + altura_alma * self.tw
         if not 0.99 * area_chapas <= self.area <= 1.10 * area_chapas:
             raise ValueError("A área informada diverge da geometria do perfil I. Confira as unidades.")
-        i_chapas = (self.bf*self.d**3 - (self.bf-self.tw)*altura_alma**3)/12
         if not 0.98*i_chapas <= self.inercia <= 1.12*i_chapas:
             raise ValueError("Confira a inércia do eixo forte e as dimensões da seção.")
+
+
+def propriedades_chapas(d, bi, bs, ti, ts, tw):
+    """Área, centroide desde a base e inércia forte de três retângulos centrados."""
+    hw = d - ti - ts
+    if not all(isfinite(v) and v > 0 for v in (d, bi, bs, ti, ts, tw, hw)) or tw >= min(bi, bs):
+        raise ValueError("As seis dimensões devem ser positivas, a altura deve superar a soma das espessuras das mesas e a alma deve ser mais estreita que ambas.")
+    retangulos = ((bi, ti, ti/2), (tw, hw, ti+hw/2), (bs, ts, d-ts/2))
+    area = sum(b*h for b,h,y in retangulos)
+    centro = sum(b*h*y for b,h,y in retangulos) / area
+    ix = sum(b*h**3/12 + b*h*(y-centro)**2 for b,h,y in retangulos)
+    return area, centro, ix
 
 
 @dataclass(frozen=True)
@@ -74,16 +120,16 @@ def rigidez(p, largura, tc, hf, razao_modular, eta):
     topo = p.d + hf + tc
     base = p.d + hf
     b = largura / razao_modular
-    y = (p.area*p.d/2 + b*tc*(base+tc/2)) / (p.area+b*tc)
+    y = (p.area*p.yc + b*tc*(base+tc/2)) / (p.area+b*tc)
     if y > base:
-        # Aço em tração. A_a (topo - x - d/2) = b x²/2.
-        altura = 2*p.area*(topo-p.d/2)/(p.area+sqrt(p.area**2+2*b*p.area*(topo-p.d/2)))
+        # Aço em tração. A_a (topo - x - yc) = b x²/2.
+        altura = 2*p.area*(topo-p.yc)/(p.area+sqrt(p.area**2+2*b*p.area*(topo-p.yc)))
         y = topo-altura
     altura = min(tc, topo-y)
-    itr = p.inercia + p.area*(y-p.d/2)**2
+    itr = p.inercia + p.area*(y-p.yc)**2
     itr += b*altura**3/12 + b*altura*(topo-altura/2-y)**2
     fracao = sqrt(min(1.0, eta))
-    wa = p.inercia/(p.d/2)
+    wa = p.inercia/p.yc
     return Rigidez(y, itr, p.inercia+fracao*(itr-p.inercia), wa+fracao*(itr/y-wa))
 
 
@@ -95,16 +141,20 @@ def momento_plastico(p, fyd, compressao, bloco, altura_laje):
         profundidade = a_comprimida/p.bf
         primeiro_momento = a_comprimida*profundidade/2
     else:
+        if a_comprimida > a_mesa + p.hw*p.tw and (p.bf != p.bi or p.tf != p.ti):
+            raise ValueError("A linha neutra plástica alcança a mesa inferior. O método implementado abrange a linha neutra na laje, na mesa superior ou na alma.")
         a_alma = a_comprimida-a_mesa
         profundidade = p.tf+a_alma/p.tw
         primeiro_momento = a_mesa*p.tf/2+a_alma*(p.tf+(profundidade-p.tf)/2)
     # Momento das tensões em torno do topo do aço. A resultante de forças é nula.
-    return (fyd*(p.area*p.d/2-2*primeiro_momento)+compressao*(altura_laje-bloco/2))/1e6
+    return (fyd*(p.area*(p.d-p.yc)-2*primeiro_momento)+compressao*(altura_laje-bloco/2))/1e6
 
 
 def verifica(c):
     p = c.perfil
     p.validar()
+    if p.bi*p.ti > 3*p.bf*p.tf:
+        raise ValueError("Área da mesa inferior maior que três vezes a área da mesa superior. Fora do domínio de L.2.3.1.1.2 para esta verificação.")
     positivos = [c.vao, c.fy, c.ec, c.hf, c.altura_laje, c.bf_nervura, c.diametro,
                  c.fu_pino, c.altura_pino, c.comprimento_comercial, c.cob_req, c.passo, c.primeira]
     if any(not isfinite(v) or v <= 0 for v in positivos):
@@ -151,8 +201,9 @@ def verifica(c):
     bloco = comp/(tensao_bloco*b)
     mrd = momento_plastico(p, fyd, comp, bloco, c.altura_laje)
     cr = max(0.7, c.msd/mrd)
-    eta0 = 1-E/(580*c.fy)*(0.75-0.030*c.vao/1000)
-    eta_min = min(1, max(0.4*cr, (1 if c.escorada else 0.85)*cr**2*eta0))
+    rho = p.rho
+    eta0 = 1-E/(580*c.fy)*(0.75-0.45*rho-(0.030-0.015*rho)*c.vao/1000)
+    eta_min = min(1, max(0.4*cr*(1+0.8*rho), (1 if c.escorada else 0.85)*cr**2*eta0))
     lp = 1.10*sqrt(5.34*E/c.fy)
     lr = 1.37*sqrt(5.34*E/c.fy)
     fator = 1 if esbeltez <= lp else (lp/esbeltez if esbeltez <= lr else 1.24*(lp/esbeltez)**2)
@@ -224,3 +275,16 @@ def costura_transversal(c, r, at_metro, fys, densidade):
     resistente = min(concreto + 2*at_metro/1000*fys/1.15, limite)
     return [("Costura • seção d-d • fluxo longitudinal",max(fluxo),resistente,"kN/m","L.1.3.4–5"),
             ("Costura mínima em cada plano d-d",0.001*tc*1000,at_metro,"mm²/m","L.1.3.6")]
+
+def folgas_pino(largura_meia_altura, diametro, deslocamento=0):
+    """Folgas do fuste às paredes na metade da altura, eixo positivo à direita."""
+    centrada = (largura_meia_altura-diametro)/2
+    return centrada+deslocamento, centrada-deslocamento
+
+
+def flecha_por_momentos(vao, inercias, momentos):
+    """Flecha no meio do vão biapoiado, mm. M de serviço em kN·m por fase."""
+    parcelas = []
+    for inercia, (m_uniforme, m_central) in zip(inercias, momentos, strict=True):
+        parcelas.append(1e6*vao**2/(E*inercia)*(5*m_uniforme/48+m_central/12))
+    return parcelas
