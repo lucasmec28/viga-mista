@@ -165,7 +165,7 @@ def detalhe_deck(c,passo_nervuras,largura_mh=None,desvio=None):
     cota_v(ax,dir+.03*pitch,c.hf,c.altura_pino,x_pino+.8*c.diametro,"proj. "+n(c.altura_pino-c.hf))
     cota_v(ax,.33*pitch,0,c.altura_pino,x_pino+.8*c.diametro,"stud "+n(c.altura_pino))
     if representavel:
-        rotulo = "Largura em hF/2" if largura_mh is not None and largura_mh!=c.bf_nervura else "bF"
+        rotulo = "Larg. adotada hF/2" if largura_mh is not None and largura_mh!=c.bf_nervura else "bF adotada"
         cota_h(ax,-meio,meio,-.115*pitch,c.hf/2,rotulo+" "+n(largura))
     else:
         ax.text(0,-.13*pitch,"Conferir a largura da nervura em relação ao passo",ha="center",color=PINO,fontsize=9)

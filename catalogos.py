@@ -1,4 +1,6 @@
 """Dados geométricos em mm. L comercial do pino e altura instalada são campos distintos."""
+from dataclasses import dataclass
+
 from calculo import Perfil
 
 MBP = "https://api.aecweb.com.br/cls/catalogos/20206/34402/Folder-Steel-Deck-V3.pdf"
@@ -17,6 +19,40 @@ DECKS = {
     "Metform • MF 75": (75, 820, 274, METFORM),
     "ArcelorMittal Perfilor • Polydeck 59S": (59, 840, 210, POLY),
 }
+
+@dataclass(frozen=True)
+class Nervura:
+    bf: float
+    criterio: str
+    fonte: str
+    # Largura adicional para e_mh quando se usa uma cota inferior conservadora.
+    fundo_conservador: float | None = None
+
+
+_MEDIA_MF = "Largura média nominal da nervura interna da Metform."
+_FONTE_MF = "https://lureengenharia.com.br/vigas-mistas-de-aco-e-concreto-pela-abnt-nbr-88002024/#:~:text=Largura%20m%C3%A9dia%20da%20nervura"
+_FUNDO_MBP = ("Largura nominal do fundo da nervura de concreto adotada como limite inferior de bF. "
+              "A ficha cota duas faixas adjacentes no fundo e não fornece a abertura superior.")
+NERVURAS = {
+    "MBP • SD-50/915": Nervura(134, _FUNDO_MBP, MBP+"#page=8", 134),
+    "MBP • SD-75/795": Nervura(118, _FUNDO_MBP, MBP+"#page=10", 118),
+    "Metform • MF 50": Nervura(152.5, _MEDIA_MF, _FONTE_MF),
+    "Metform • MF 75": Nervura(137, _MEDIA_MF, _FONTE_MF),
+    "ArcelorMittal Perfilor • Polydeck 59S": Nervura(
+        92, "Nervura interna padrão. Fundo = 58 mm e abertura superior nominal = 210 − 84 = 126 mm. "
+        "Largura média nominal = (58 + 126)/2 = 92 mm.",
+        "https://api.aecweb.com.br/cls/catalogos/166/22957/polydeck-59s.pdf#page=2", 58),
+}
+
+MODOS_BF = ("Automático pelo modelo", "Calcular pelas cotas do trapézio", "Informar bF do projeto")
+
+
+def largura_trapezio(fundo, topo):
+    """Largura de cálculo limitada pela abertura livre superior e largura real em hF/2."""
+    meia_altura = (fundo + topo) / 2
+    return min(meia_altura, topo), meia_altura
+
+
 PINOS = {
     "HARD": {"fonte": HARD, "comprimentos": [80,105,110,120,135], "fu": 450},
     "CISER • linha 177 / SD": {"fonte": CISER, "comprimentos": [80,105,110,120,135], "fu": None},

@@ -9,7 +9,8 @@ from arquivos import VERSAO, FORMATO, Formulario, ImportacaoInvalida, ler_caso
 from figuras import secao, longitudinal, detalhe_deck
 from memoria import conteudo, pdf, word, criterio_governante_viga, utilizacao
 from calculo import Caso, Perfil, verifica, secao_critica, costura_transversal, folgas_pino, flecha_por_momentos
-from catalogos import BITOLAS, SOB_ENCOMENDA, DECKS, PINOS, CISER_SD, PESOS_MBP, GERDAU, DESENHO_MF, perfil_catalogo
+from catalogos import (BITOLAS, SOB_ENCOMENDA, DECKS, NERVURAS, MODOS_BF, PINOS,
+                       CISER_SD, PESOS_MBP, GERDAU, DESENHO_MF, largura_trapezio, perfil_catalogo)
 
 st.set_page_config(page_title="Viga mista · LRO Engenharia", layout="wide")
 st.title("Verificação de viga mista")
@@ -117,8 +118,32 @@ def exibir(form):
             st.write(f"Capa de concreto acima das nervuras: **{numero(altura-hf,1)} mm**.")
             orient = form.radio("Nervuras em relação à viga",["Perpendiculares","Paralelas"],horizontal=True)
             paralelo = orient == "Paralelas"
-            bf = campo("Largura média útil da nervura bF (mm) • conferir no corte",130,1,
-                       ajuda="Informe a média limitada à largura livre mínima no topo. Campo de projeto, independente do passo.")
+            geometria_deck = NERVURAS[deck]
+            origem_bf = form.selectbox("Largura da nervura bF", MODOS_BF, key=f"origem_bF/{deck}")
+            fundo_conservador = None
+            if origem_bf == MODOS_BF[0]:
+                bf = geometria_deck.bf
+                fundo_conservador = geometria_deck.fundo_conservador
+                largura_ref = fundo_conservador if fundo_conservador is not None else bf
+                criterio_bf = geometria_deck.criterio
+                st.markdown(f"[Referência da largura da nervura]({geometria_deck.fonte})")
+            elif origem_bf == MODOS_BF[1]:
+                st.caption("Use as aberturas livres da mesma nervura de concreto, com paredes retas.")
+                fundo = form.number_input("Largura livre no fundo (mm)",min_value=1.0,key=f"fundo_bF/{deck}")
+                topo = form.number_input("Largura livre no topo (mm)",min_value=1.0,key=f"topo_bF/{deck}")
+                bf = largura_ref = None
+                criterio_bf = "Informe as duas cotas do corte para calcular bF."
+                if fundo is not None and topo is not None:
+                    bf, largura_ref = largura_trapezio(fundo, topo)
+                    criterio_bf = (f"Trapézio com fundo de {numero(fundo,1)} mm e topo de {numero(topo,1)} mm. "
+                                   f"Largura em hF/2 = {numero(largura_ref,1)} mm. bF limitada à abertura no topo.")
+            else:
+                bf = campo("Largura bF adotada no projeto (mm)",geometria_deck.bf,1,f"bF_manual/{deck}")
+                largura_ref = bf
+                criterio_bf = "Medida de projeto. Adotar a largura média limitada à abertura livre mínima no topo."
+            if bf is not None:
+                st.write(f"**bF adotada = {numero(bf,1)} mm**")
+            st.caption(criterio_bf)
             fck = form.number_input("fck (MPa) · concreto de densidade normal",20.0,50.0,30.0)
             ec = campo("Módulo do concreto Ec (MPa)",27000,1,ajuda="Use o valor do projeto. Este módulo entra na homogeneização e no ramo de concreto do conector.")
             if deck.startswith("MBP") and fck < 28:
@@ -147,14 +172,22 @@ def exibir(form):
                     emh = campo("Menor eₘₕ nos dois sentidos de cisalhamento (mm)",45,0,
                                 ajuda="Meça da borda do fuste à parede da fôrma na metade da altura, no sentido do cisalhamento.")
                 else:
-                    usar_bf = form.checkbox("Usar bF como largura livre a meia altura",value=True)
-                    largura_mh = bf if usar_bf else campo("Largura livre da nervura na meia altura (mm)",bf,0.01)
-                    st.caption("Use bF quando ela corresponder à largura livre entre as paredes em hF/2. Confira no corte do deck e a posição no detalhe de soldagem.")
+                    usar_ref = form.checkbox("Usar a largura de referência para o stud",value=True,
+                                             key="Usar bF como largura livre a meia altura")
+                    largura_mh = largura_ref if usar_ref else campo("Largura livre da nervura na meia altura (mm)",largura_ref or geometria_deck.bf,0.01)
+                    conservador = usar_ref and fundo_conservador is not None
+                    if conservador:
+                        st.caption(f"Cálculo conservador das folgas com a largura do fundo ({numero(largura_mh,1)} mm). "
+                                   "Para usar a largura real em hF/2, desmarque a opção acima e informe a medida do corte.")
+                    elif usar_ref and origem_bf == MODOS_BF[2]:
+                        st.caption("O cálculo usa bF como largura em hF/2. Se as cotas diferirem, desmarque a opção e informe a medida do corte.")
                     desvio = 0 if modo=="Centrado" else campo("Desvio do eixo do stud em relação ao centro da nervura (mm)",0)
-                    esquerda,direita = folgas_pino(largura_mh,19,desvio)
-                    emh = min(esquerda,direita)
-                    pos_stud = {"w":largura_mh,"eixo":desvio}
-                    st.write(f"**eₘₕ = {numero(emh,1)} mm** · folgas {numero(esquerda,1)} e {numero(direita,1)} mm, medidas a {numero(hf/2,1)} mm do fundo.")
+                    emh = None
+                    if largura_mh is not None:
+                        esquerda,direita = folgas_pino(largura_mh,19,desvio)
+                        emh = min(esquerda,direita)
+                        pos_stud = {"w":largura_mh,"eixo":desvio,"largura_conservadora":conservador}
+                        st.write(f"**eₘₕ adotado = {numero(emh,1)} mm** · folgas de cálculo {numero(esquerda,1)} e {numero(direita,1)} mm a hF/2.")
                 st.caption("L.4.2.1.3 · Figura L.13. A medida começa na lateral do fuste do stud Ø19 e termina na parede da fôrma, no sentido do cisalhamento.")
             else:
                 emh = 0
@@ -262,6 +295,11 @@ def exibir(form):
         st.download_button("Exportar caso em JSON",json.dumps(dados,ensure_ascii=False,indent=2),
                            arquivo_base+".json","application/json",on_click="ignore")
 
+    if bf is None:
+        with t4:
+            st.info("Preencha as larguras livres no fundo e no topo da nervura na guia Viga e laje.")
+            baixar_json(caso_json)
+        return
     if p is None:
         with t4:
             st.info("Confira as dimensões do perfil na guia Viga e laje para gerar o desenho e os resultados.")
@@ -361,7 +399,9 @@ def exibir(form):
             st.write("• "+item)
         dados = {**caso_json,"viga":obra,"norma":"NBR 8800:2024 + Errata 1:2025","perfil":nome,
                  "flecha_por_momentos":memoria_flecha,"posição_stud":pos_stud,"utilização_ELU_viga":indice,"critério_ELU_viga":governante[0],
-                 "deck":deck,"espessura_chapa_mm":esp,"pino":marca,"fonte_deck":fonte_deck,"fonte_pino":ficha["fonte"],
+                 "deck":deck,"origem_bF":origem_bf,"criterio_bF":criterio_bf,
+                 "fonte_bF":geometria_deck.fonte if origem_bf == MODOS_BF[0] else None,
+                 "espessura_chapa_mm":esp,"pino":marca,"fonte_deck":fonte_deck,"fonte_pino":ficha["fonte"],
                  "entrada_mm_MPa_kNm_kN":asdict(caso),"verificações":tabela,"I_curta_cm4":r["curta"].ief/1e4,
                  "I_longa_cm4":r["longa"].ief/1e4,"estações_mm":r["posicoes"],"seções_críticas":criticas,
                  "costura":dict(At_mm2_m=at_metro,fy_MPa=fys,densidade_kg_m3=dens) if costura else None,

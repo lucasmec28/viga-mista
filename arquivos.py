@@ -2,9 +2,9 @@
 import json
 from math import isfinite
 
-from catalogos import BITOLAS, DECKS, PINOS
+from catalogos import BITOLAS, DECKS, MODOS_BF, PINOS
 
-VERSAO = "0.4.0"
+VERSAO = "0.4.1"
 FORMATO = "lro.viga-mista/1"
 LIMITE = 1_000_000
 
@@ -38,6 +38,15 @@ def ler_caso(conteudo):
             raise ValueError("O texto de um campo é inválido.")
         if type(v) in (int,float) and not -1e18 <= v <= 1e18:
             raise ValueError("Valor numérico fora do intervalo suportado.")
+    largura_antiga = "Largura média útil da nervura bF (mm) • conferir no corte"
+    if largura_antiga in campos:
+        deck = campos.get("Steel deck")
+        if deck not in DECKS or f"origem_bF/{deck}" in campos or f"bF_manual/{deck}" in campos:
+            raise ValueError("Dados incompatíveis na largura da nervura do arquivo.")
+        campos[f"origem_bF/{deck}"] = MODOS_BF[2]
+        campos[f"bF_manual/{deck}"] = campos.pop(largura_antiga)
+        avisos.append("A largura bF gravada neste caso foi preservada como medida de projeto. "
+                      "Para usar o catálogo, selecione Automático pelo modelo na guia Viga e laje.")
     if campos.get("Perfil de aço") == "Entrada manual" and "Mesa bf (mm)" in campos:
         legados = {"Mesa bf (mm)", "Mesa tf (mm)", "Alma tw (mm)", "Altura plana da alma h (mm)",
                    "Área do perfil (cm²)", "Inércia de eixo forte (cm⁴)"}

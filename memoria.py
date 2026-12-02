@@ -82,11 +82,14 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
               ["Conexão",f"{meta['pino']}  ·  fu = {num(c.fu_pino,0)} MPa  ·  {r['ne']} + {r['nd']} pinos nos trechos  ·  η = {num(100*r['eta'],1)}%"],
               ["Esforços de cálculo",f"MSd = {num(c.msd)} kN·m em x = {num(c.x_max,0)} mm  ·  |VSd| = {num(c.vsd)} kN"],
               ["Construção","Escorada conforme L.1.1.2 g" if c.escorada else "Aço solicitado antes da cura"]]
+    if meta.get("criterio_bF"):
+        entradas.append(["Nervura de concreto",f"bF adotada = {num(c.bf_nervura)} mm. {meta['criterio_bF']}"])
     if not c.paralelo:
         pos=meta.get("posição_stud") or {}
         valor=f"eₘₕ = {num(c.emh)} mm · Rp = {num(r['rp'])}"
         if pos.get("w") is not None:
-            valor+=f" · largura a meia altura = {num(pos['w'])} mm · desvio do centro = {num(pos['eixo'])} mm"
+            origem = "largura conservadora do fundo" if pos.get("largura_conservadora") else "largura a meia altura"
+            valor+=f" · {origem} = {num(pos['w'])} mm · desvio do centro = {num(pos['eixo'])} mm"
         entradas.append(["Posição do stud",valor])
     flecha=meta.get("flecha_por_momentos")
     if flecha:

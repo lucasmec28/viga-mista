@@ -1,6 +1,6 @@
 # Viga mista LRO
 
-Verificador Streamlit em português para viga de piso I com mesas centradas na alma, prismática, biapoiada, de alma cheia compacta, com steel deck e pinos de cabeça soldados através da fôrma. ABNT NBR 8800:2024 com a Errata 1 de 25/02/2025. Versão 0.4.0.
+Verificador Streamlit em português para viga de piso I com mesas centradas na alma, prismática, biapoiada, de alma cheia compacta, com steel deck e pinos de cabeça soldados através da fôrma. ABNT NBR 8800:2024 com a Errata 1 de 25/02/2025. Versão 0.4.1.
 
 ## Execução
 
@@ -39,6 +39,10 @@ Na entrada manual, informe altura externa, larguras e espessuras de ambas as mes
 Casos manuais antigos são importados como perfis de mesas iguais e têm as propriedades recalculadas pelas dimensões. O desenho da seção e o detalhe do pino são gerados antes da verificação resistente.
 
 ## Catálogos
+
+Na guia Viga e laje, o modelo selecionado preenche bF para a nervura interna padrão. Os valores nominais são 152,5 mm para MF 50, 137 mm para MF 75 e 92 mm para Polydeck 59S. Para MBP SD-50/915 e SD-75/795, os cortes do catálogo cotam o fundo. O app usa respectivamente 134 e 118 mm como limites inferiores conservadores. Emendas, mísulas e detalhes de projeto com geometria diferente admitem medida própria. Para paredes retas o app também calcula a média das aberturas livres da mesma nervura, limitada à abertura do topo (L.2.6.1).
+
+Para o afastamento do stud em hF/2, os modelos MBP usam por padrão a largura conservadora do fundo. O Polydeck 59S, com paredes escalonadas, também adota o fundo de 58 mm para essa finalidade. A medida real de hF/2 pode ser informada na guia Conectores. A importação de casos antigos mantém a largura bF gravada como valor de projeto.
 
 As opções do formulário incluem MBP SD-50 e SD-75, Metform MF 50 e MF 75, Perfilor Polydeck 59S, pinos HARD e CISER de 19 mm e perfis Gerdau. As fontes estão vinculadas à seleção no app e em `catalogos.py`. Para nervuras perpendiculares, o app obtém eₘₕ da largura livre em hF/2 e da posição do stud ou aceita uma medida direta. Confirme a posição da solda e se bF coincide com a largura real a meia altura. O passo entre nervuras é interno ao módulo. Confira a modulação das emendas, o primeiro pino, a posição transversal e o sentido do cisalhamento. A largura útil da chapa difere da largura média da nervura usada para os conectores.
 
