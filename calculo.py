@@ -2,6 +2,8 @@
 from dataclasses import dataclass
 from math import ceil, floor, isfinite, pi, sqrt
 
+from interacao import contar, por_lado
+
 E = 200_000.0
 GA, GC, GCS = 1.10, 1.40, 1.25  # ELU normal
 
@@ -200,11 +202,9 @@ def verifica(c):
     if n_estacoes > 5000:
         raise ValueError("Confira o passo e o vão em milímetros.")
     posicoes = [c.primeira+i*c.passo for i in range(n_estacoes) if c.primeira+i*c.passo < c.vao]
-    ne = sum(c.nulo_esq+1e-7 < x < c.x_max-1e-7 for x in posicoes)*c.pinos_linha
-    nd = sum(c.x_max+1e-7 < x < c.fim_positivo-1e-7 for x in posicoes)*c.pinos_linha
+    ne = contar(posicoes,c.nulo_esq,c.x_max,c.pinos_linha)
+    nd = contar(posicoes,c.x_max,c.fim_positivo,c.pinos_linha)
     n = min(ne, nd)
-    if n == 0:
-        raise ValueError("Cada trecho entre M máximo e a seção de momento nulo precisa de pelo menos um conector.")
     fyd = c.fy/GA
     tensao_bloco = 0.85*min(1, (40/c.fck)**(1/3))*c.fck/GC
     fhd = min(p.area*fyd, tensao_bloco*b*tc)
@@ -245,6 +245,7 @@ def verifica(c):
     return dict(b=b, tc=tc, q=q/1000, qc=qc/1000, qs=qs/1000, rg=rg, rp=rp, ne=ne, nd=nd,
                 n_total=len(posicoes)*c.pinos_linha, posicoes=posicoes, fhd=fhd/1000,
                 n_integral=ceil(fhd/q), eta=eta, eta_min=eta_min, bloco=bloco, mrd=mrd, vrd=vrd,
+                interacao_trechos=por_lado(c.nulo_esq,c.x_max,c.fim_positivo,ne,nd,q,fhd,eta_min),
                 curta=rigidez(p,b,tc,c.hf,E/c.ec,eta), longa=rigidez(p,b,tc,c.hf,3*E/c.ec,eta),
                 checks=checks)
 

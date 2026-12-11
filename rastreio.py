@@ -1,0 +1,29 @@
+"""Separar dados de origem, confirmações externas e valores calculados."""
+import hashlib
+import json
+
+META_IMPORTACAO = ("rastreabilidade_R27", "diagramas_flecha_ELS", "confirmacoes_els",
+                   "referencia_modelo", "diagramas_ativos_els", "regioes_positivas_elu", "cobertura_interacao_elu")
+
+def origem_json(bytes_json):
+    d = json.loads(bytes_json)
+    return {k:d[k] for k in META_IMPORTACAO if k in d}
+
+def assinatura(dados):
+    blob = json.dumps(dados,ensure_ascii=False,sort_keys=True,allow_nan=False,
+                      separators=(",",":")).encode()
+    return hashlib.sha256(blob).hexdigest()
+
+def assinatura_flecha(campos, fase):
+    # A transição de geometria, ações ou vínculos invalida uma flecha vinda de fora.
+    # Descrições, critérios de comparação e o valor da outra fase não alteram o deslocamento.
+    fora = ("Limite aplicável à flecha verificada (mm)", "obra/limite_flecha",
+            "borda/dist", "borda/prova", "borda/laco", "final/neg_interno/prova")
+    outro = ("obra/flecha",) if fase == "operacao" else (
+        "final/flecha", "Flecha relativa compatível com a combinação (mm)")
+    return assinatura({k:v for k,v in campos.items() if k not in fora+outro
+                       and not k.endswith("/prova_contencao")})
+
+def confirmacao_valida(entrada, hash_atual):
+    return isinstance(entrada,dict) and entrada.get("assinatura") == hash_atual and isinstance(
+        entrada.get("referencia"),str) and bool(entrada["referencia"].strip())

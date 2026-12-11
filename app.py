@@ -8,6 +8,9 @@ import streamlit as st
 from fases import propriedades
 from interface_fases import BIAP, FIXA, apoio, concretagem, entrada, momento, resultados_apoio
 from arquivos import VERSAO, FORMATO, Formulario, ImportacaoInvalida, ler_caso
+from rastreio import assinatura, origem_json, assinatura_flecha, confirmacao_valida
+from diagramas import MODELO as MODELO_CSV, LIMITE as LIMITE_CSV, ler_diagramas, integrar_diagramas
+from interacao import MODELO as MODELO_ELU, REFERENCIA as REF_INTERACAO, ler_regioes, verificar_lote
 from figuras import secao, longitudinal, detalhe_deck
 from memoria import conteudo, pdf, word, criterio_governante_viga, utilizacao
 from calculo import Caso, Perfil, verifica, secao_critica, costura_transversal, folgas_pino, flecha_por_momentos
@@ -44,6 +47,17 @@ def validar_importacao(form):
 
 def exibir(form):
     obra = form.text_input("Identificação da viga ou combinação", "Exemplo de preenchimento")
+    rastreio = st.session_state.get("origem_caso", {}).copy()
+    confirmacoes_importadas = rastreio.pop("confirmacoes_els", {})
+    if not isinstance(confirmacoes_importadas, dict):
+        confirmacoes_importadas = {}
+    diagramas_importados = rastreio.pop("diagramas_ativos_els", None)
+    lote_importado = rastreio.pop("regioes_positivas_elu", None)
+    if not isinstance(lote_importado,str) or len(lote_importado)>300_000:
+        lote_importado = ""
+    cobertura_importada = rastreio.pop("cobertura_interacao_elu", None)
+    confirmacoes = {}
+    verificacoes_externas = []
     t1,t2,t3,t4 = st.tabs(["Viga e laje", "Conectores", "Esforços e fases", "Resultados e Robot"])
 
 
@@ -218,8 +232,18 @@ def exibir(form):
             primeira = campo("Primeira estação a partir do apoio esquerdo (mm)",100,1)
             st.caption("Distribuição uniforme. Confira a coincidência do passo com as nervuras e com eventuais emendas da chapa. Pinos exatamente na seção de momento máximo ficam fora da contagem dos dois lados.")
         costura = False
+        dist_borda = None
+        prova_borda = ""
         if bordas:
-            st.info("Viga de borda. Confira do eixo do pino extremo à borda livre o mínimo de 114 mm para Ø19. Abaixo de 300 mm, L.1.3.7 exige armadura em laço. A verificação da costura de borda é complementar.")
+            st.info("Viga de borda: meça do eixo do stud à borda livre (mínimo de 114 mm para Ø19), não do eixo da viga.")
+            dist_borda = entrada(form,"Menor distância do eixo do stud à borda livre (mm)","borda/dist")
+            if dist_borda is not None and dist_borda >= 114:
+                if dist_borda < 300:
+                    st.caption("Verifique e detalhe armadura em laço, além de costura e ancoragem (L.1.3.7).")
+                prova_borda = form.text_input(
+                    ("Referência da verificação de costura, ancoragem e laço" if dist_borda < 300 else
+                     "Referência da verificação de costura e ancoragem"), "", key="borda/prova",
+                    help="Se ainda não verificou os detalhes, deixe em branco. O resultado ficará pendente.")
         if not bordas and not paralelo and all(v > 0 for v in larguras):
             costura = form.checkbox("Verificar a armadura de costura • viga interna com laje nos dois lados")
             if costura:
@@ -239,6 +263,8 @@ def exibir(form):
             conv = 1 if unid == "kN·m" else form.selectbox("Conversão de 1 kgf para N",[10.0,9.80665])/1000
             faltas = []
             apoios = {}
+            reversao = ""
+            prova_reversao = ""
             if fixa:
                 st.caption("Use as abscissas desde o apoio esquerdo, o máximo positivo e os momentos nos dois apoios do mesmo tramo e combinação. Para outra combinação, verifique um novo caso. Não use os extremos globais da seleção.")
                 msd = momento(form,"Momento positivo máximo de cálculo","final/positivo",unid,conv)
@@ -258,6 +284,19 @@ def exibir(form):
                 vsd = campo("Cortante máximo de cálculo em módulo (kN)",90)
                 centro = form.checkbox("Momento máximo no meio do vão",value=True)
                 xmax = vao/2 if centro else campo("Distância do apoio esquerdo a M máximo (mm)",vao/2,1)
+                with st.expander("Inversão de momento na operação", expanded=False):
+                    reversao = form.selectbox("A envoltória tem momento negativo interno?",
+                        ["Não conferido","Não","Sim, pendente","Sim, verificado à parte"],key="final/neg_interno/status")
+                    if reversao == "Sim, verificado à parte":
+                        prova_reversao = form.text_input("Referência da verificação em momento negativo", "",
+                                                       key="final/neg_interno/prova")
+            with st.expander("Combinações adicionais • interação dos studs", expanded=False):
+                st.caption("Cole os dados em formato CSV (ponto e vírgula): uma linha por região positiva de cada combinação, sempre no mesmo tramo. Use coordenadas desde o apoio esquerdo e momentos de cálculo da seção mista. Inclua também combinações com picos menores e posições de momento nulo diferentes. Não use uma envoltória de máximos.")
+                st.download_button("Baixar cabeçalho CSV de interação ELU",MODELO_ELU,"interacao_elu.csv",
+                                   "text/csv",on_click="ignore")
+                lote_elu = st.text_area("Regiões positivas ELU (opcional)",value=lote_importado,
+                                        key=f"lote_elu/{form.revisao}",max_chars=300_000,
+                                        placeholder=MODELO_ELU.strip())
             st.caption("Use resultantes da seção composta. Em casca com offset, componha a flexão e o binário axial do aço e da laje em um único eixo de referência. O momento isolado da barra representa somente uma parcela.")
             crit = form.checkbox("Há cargas concentradas em seções intermediárias",key="final/concentradas" if fixa else None)
             criticas = []
@@ -320,9 +359,31 @@ def exibir(form):
             st.subheader("Flecha de serviço (ELS)")
             flecha = form.checkbox("Conferir flecha (ELS)",key="Conferir flecha relativa obtida no Robot")
             momentos_flecha = []
+            modo_diagramas = False
+            csv_novo = None
             if flecha:
-                metodo = "Informar flecha relativa do Robot" if fixa else form.radio("Como verificar a flecha",["Calcular pelos momentos de serviço","Informar flecha relativa do Robot"],key="método_flecha")
-                if metodo=="Calcular pelos momentos de serviço":
+                manual = "Informar flecha relativa do Robot"
+                simples = "Calcular pelos momentos de serviço"
+                avancado = "Calcular com diagramas por fase (CSV)"
+                opcoes = [manual,avancado] if fixa else [simples,manual,avancado]
+                metodo = form.radio("Como verificar a flecha",opcoes,key="método_flecha")
+                modo_diagramas = metodo == avancado
+                if modo_diagramas:
+                    with st.expander("Diagramas de serviço (opcional)",expanded=True):
+                        st.caption("Exporte os incrementos assinados da mesma combinação de serviço. Cada fase inserida cobre o vão completo entre os mesmos apoios finais, com M em kN·m e I efetivo em cm⁴ por trecho. Não some novamente os pesos anteriores à cura na fase pós-cura.")
+                        st.caption("Aço, curta e longa são parcelas incrementais (omita as ausentes). Para cargas distribuídas, refine o diagrama para que a interpolação linear represente a curvatura. Com mudança de apoios, use somente diagramas de incrementos compatíveis, incluindo a retirada das escoras. Caso contrário informe a flecha verificada externamente.")
+                        st.download_button("Baixar cabeçalho do CSV", MODELO_CSV, "diagrama_els.csv","text/csv",
+                                           key="diagrama_modelo",on_click="ignore")
+                        arq = st.file_uploader("Diagramas de serviço",type=["csv"],key=f"diagrama/{form.revisao}")
+                        if arq is not None:
+                            try:
+                                if arq.size > LIMITE_CSV:
+                                    raise ValueError("CSV de diagramas acima de 200 kB.")
+                                csv_novo = arq.getvalue().decode("utf-8-sig")
+                            except (UnicodeError,ValueError) as erro:
+                                faltas.append("ELS • CSV inválido: "+str(erro))
+                    delta = None
+                elif metodo==simples:
                     st.caption("Viga biapoiada, com rigidez constante ao longo do vão em cada fase. Informe os momentos positivos no meio do vão da combinação de serviço da flecha. Separe por fase e origem da carga. Use zero nas parcelas ausentes.")
                     for fase in ("Pré-cura no aço","Pós-cura de curta duração","Pós-cura de longa duração"):
                         st.write(f"**{fase}**")
@@ -342,7 +403,65 @@ def exibir(form):
     # O JSON moderno registra todos os campos ativos, incluindo as unidades originais.
     validar_importacao(form)
     st.session_state["ultimo_formulario"] = form.valores.copy()
-    caso_json={"formato":FORMATO,"versão":VERSAO,"formulario":form.valores}
+
+    dados_diagramas = None
+    resultado_diagramas = None
+    with t3:
+        if modo_diagramas:
+            base = f"origem_diagramas/{form.revisao}"
+            antigo = st.session_state.get(base,diagramas_importados)
+            sig = assinatura_flecha(form.valores,"operacao")
+            atual = antigo if isinstance(antigo,dict) and isinstance(antigo.get("csv"),str) else {}
+            csv_txt = csv_novo if csv_novo is not None else atual.get("csv")
+            if csv_txt is not None:
+                try:
+                    diags = ler_diagramas(csv_txt,vao)
+                except (ValueError,ArithmeticError) as erro:
+                    faltas.append("ELS • "+str(erro))
+                else:
+                    if csv_txt == atual.get("csv") and confirmacao_valida(atual,sig):
+                        dados_diagramas = atual
+                    else:
+                        origem = st.text_input("Origem dos diagramas: modelo/revisão e combinação",
+                            key=base+"/"+sig+"/origem",max_chars=240).strip()
+                        if st.button("Confirmar diagramas para os dados atuais",key=base+"/"+sig+"/sim",disabled=not origem):
+                            dados_diagramas = {"csv":csv_txt,"assinatura":sig,"referencia":origem}
+                            st.session_state[base] = dados_diagramas
+                    if dados_diagramas:
+                        resultado_diagramas = integrar_diagramas(diags,vao)
+                        st.caption("Diagramas confirmados: "+dados_diagramas["referencia"])
+            if dados_diagramas is None:
+                verificacoes_externas.append("Operação • importe e confirme os diagramas de serviço atuais.")
+        candidatas = {}
+        if flecha and not momentos_flecha and delta is not None:
+            candidatas["operacao"] = ("Operação", delta)
+        obra_flecha = next((q[1] for q in checks_obra if q[0]=="Construção • flecha relativa"),None)
+        if obra_flecha is not None:
+            candidatas["obra"] = ("Concretagem", obra_flecha)
+        for fase,(rotulo,valor) in candidatas.items():
+            hash_atual = assinatura_flecha(form.valores,fase)
+            base_key = f"origem_flecha/{form.revisao}/{fase}"
+            antiga = st.session_state.get(base_key,confirmacoes_importadas.get(fase))
+            if confirmacao_valida(antiga,hash_atual):
+                confirmacoes[fase] = antiga
+                st.caption(f"{rotulo} • flecha informada confirmada: {antiga['referencia']}")
+            else:
+                with st.expander(f"{rotulo} • confirmar origem da flecha",expanded=False):
+                    st.warning(f"{valor:.2f} mm aguardando confirmação para os dados atuais.".replace(".",","))
+                    fonte = st.text_input("Modelo/revisão e combinação de serviço",
+                        key=base_key+"/"+hash_atual+"/texto",max_chars=240).strip()
+                    if st.button("Confirmar valor informado",key=base_key+"/"+hash_atual+"/botao",disabled=not fonte):
+                        confirmacoes[fase] = {"assinatura":hash_atual,"referencia":fonte}
+                        st.session_state[base_key] = confirmacoes[fase]
+                        st.rerun()
+        if "obra" in candidatas and "obra" not in confirmacoes:
+            checks_obra = [q for q in checks_obra if q[0]!="Construção • flecha relativa"]
+            verificacoes_externas.append("Concretagem • confirme a origem da flecha para os dados atuais.")
+
+    caso_json={"formato":FORMATO,"versão":VERSAO,"formulario":form.valores,**rastreio,
+               "confirmacoes_els":confirmacoes,
+               "diagramas_ativos_els":dados_diagramas or diagramas_importados,
+               "regioes_positivas_elu":lote_elu.strip()}
     arquivo_base=re.sub(r"[^\w.-]+","_",obra).strip("_.")[:70] or "viga_mista"
 
     def baixar_json(dados):
@@ -389,7 +508,42 @@ def exibir(form):
             if emh<0:
                 raise ValueError("O fuste intercepta a parede da nervura a meia altura. Confira a largura e o deslocamento do stud.")
             r = verifica(caso)
-            checks = list(r["checks"])
+            checks = [q for q in r["checks"] if q[0]!="Grau mínimo de interação"]
+            checks.extend((f"Interação mínima • trecho {t['lado']} (caso principal)",t["minimo"],t["eta"],
+                           "fração",REF_INTERACAO) for t in r["interacao_trechos"])
+            lote = []
+            if lote_elu.strip():
+                try:
+                    lote = verificar_lote(caso,ler_regioes(lote_elu,vao))
+                except ValueError as erro:
+                    faltas.append("Interação em lote • "+str(erro))
+            crit_interacao = None
+            if lote:
+                crit_interacao = max(lote,key=lambda t:t["minimo"]/t["eta"] if t["eta"] else float("inf"))
+                crit_flexao = max(lote,key=lambda t:t["msd_kNm"]/t["mrd_kNm"])
+                checks.append((f"Interação mínima • {crit_interacao['combinacao']} ({crit_interacao['lado']})",
+                               crit_interacao["minimo"],crit_interacao["eta"],"fração",REF_INTERACAO))
+                checks.append((f"Momento positivo • {crit_flexao['combinacao']}",crit_flexao["msd_kNm"],
+                               crit_flexao["mrd_kNm"],"kN·m","L.2.3.1.1"))
+            hash_cobertura = assinatura({"caso":asdict(caso),"regioes":lote_elu.strip(),"origem":obra})
+            cobertura = st.checkbox("Confirmei no modelo que os dados acima cobrem todas as regiões positivas ELU aplicáveis", 
+                                    value=cobertura_importada==hash_cobertura,
+                                    key=f"cobertura_elu/{form.revisao}/{hash_cobertura}",
+                                    help="Esta confirmação cobre somente flexão positiva e interação mínima. Verifique à parte as demais seções ou combinações de apoio, cortante, cargas concentradas e ELS.")
+            caso_json["cobertura_interacao_elu"] = hash_cobertura if cobertura else None
+            if not cobertura:
+                verificacoes_externas.append("Interação dos studs • checagem restrita às regiões e combinações informadas; cobertura do modelo não confirmada.")
+            if bordas:
+                if dist_borda is None:
+                    verificacoes_externas.append("Borda • falta a distância do eixo do stud extremo à borda livre.")
+                else:
+                    checks.append(("Borda • distância do stud",6*caso.diametro,dist_borda,"mm","L.1.3.7"))
+                    if dist_borda>=6*caso.diametro and not prova_borda.strip():
+                        verificacoes_externas.append("Borda • falta a referência da verificação de costura e ancoragem"+
+                                                      (" e da armadura em laço." if dist_borda<300 else "."))
+            if not fixa:
+                if reversao in ("Não conferido","Sim, pendente") or (reversao == "Sim, verificado à parte" and not prova_reversao.strip()):
+                    verificacoes_externas.append("Operação • conferir momento negativo interno na envoltória.")
             if costura:
                 checks.extend(costura_transversal(caso,r,at_metro,fys,dens))
             if checar_obra:
@@ -429,13 +583,28 @@ def exibir(form):
             memoria_flecha = dict(momentos_kNm=momentos_flecha,parcelas_mm=parcelas,limite_mm=delta_lim)
             with t3:
                 st.write(f"**Flecha calculada = {numero(delta)} mm** · limite = {numero(delta_lim)} mm · **{'ATENDE' if delta<=delta_lim+1e-9 else 'NÃO ATENDE'}**")
+        elif resultado_diagramas is not None:
+            delta = resultado_diagramas["flecha_mm"]
+            x = resultado_diagramas["abscissa_mm"]
+            checks.append(("Flecha por diagramas de serviço",delta,delta_lim,"mm","Integração M/EI"))
+            with t3:
+                st.write(f"Flecha relativa máxima = **{numero(delta)} mm** em x = {numero(x)} mm.")
         elif flecha and delta is not None:
-            checks.append(("Flecha relativa informada",delta,delta_lim,"mm","Anexo B / projeto"))
+            if "operacao" in confirmacoes:
+                checks.append(("Flecha relativa informada",delta,delta_lim,"mm","Anexo B / projeto"))
+            else:
+                verificacoes_externas.append("Operação • confirme a origem da flecha para os dados atuais.")
+        elif not flecha:
+            verificacoes_externas.append("Operação • flecha não verificada.")
+        if not serv:
+            verificacoes_externas.append("Operação • tensões de serviço por fase não verificadas.")
         atendem = all(sol <= disp+1e-9 for _,sol,disp,_,_ in checks)
         if faltas:
             st.warning("VERIFICAÇÃO PENDENTE · "+" ".join(faltas))
-        if atendem and not faltas:
-            st.success("APROVADO nas verificações executadas. Consulte os itens complementares abaixo.")
+        if verificacoes_externas:
+            st.info("VERIFICAÇÃO PARCIAL · "+" ".join(verificacoes_externas))
+        if atendem and not faltas and not verificacoes_externas:
+            st.success("Atende aos critérios verificados no app. Confira os itens complementares.")
         elif not atendem:
             st.error("REPROVADO nas verificações executadas. Critérios que não atendem: "+" · ".join(criterio for criterio,s,d,_,_ in checks if s>d+1e-9)+".")
         mr,qr,uso = st.columns(3)
@@ -452,11 +621,23 @@ def exibir(form):
         if fixa:
             st.write(f"**Região positiva** · x = {numero(ze,0)} a {numero(zd,0)} mm · largura efetiva = {numero(r['b'],1)} mm.")
             st.caption("As inércias mistas abaixo se aplicam ao trecho positivo. No negativo, modele a seção fissurada coerente com a hipótese adotada e a análise global. O deck na mesa superior não garante contenção da inferior.")
-        st.write(f"Grau de interação aço–concreto η = **{numero(100*r['eta'],1)} %** · mínimo requerido = {numero(100*r['eta_min'],1)} %.")
         tabela = [{"Verificação":l,"Solicitante ou requerido":numero(s),"Resistente ou disponível":numero(d),"Unidade":u,
                    "Razão":numero(utilizacao((l,s,d,u,ref))) if d>0 else ("∞" if s>d else "0,00"),
                    "Resultado":"Atende" if s<=d+1e-9 else "Não atende","Referência":ref} for l,s,d,u,ref in checks]
         st.dataframe(tabela,hide_index=True,width="stretch")
+        st.subheader("Interação mínima dos studs por trecho")
+        st.caption("Os studs são contados entre o máximo positivo e o zero adjacente de cada lado, sem contar pinos exatamente no limite. Os demais critérios de detalhamento continuam aplicáveis.")
+        trechos = [dict(combinacao="Caso principal",**t) for t in r["interacao_trechos"]] + lote
+        st.dataframe([{"Combinação":t["combinacao"],"Lado":t["lado"],
+                       "De (mm)":numero(t["inicio_mm"]),"Até (mm)":numero(t["fim_mm"]),
+                       "Studs disponíveis":t["n"],"Mínimo de studs":t["minimo_pinos"],
+                       "η disponível (%)":numero(100*t["eta"]),"η mínimo (%)":numero(100*t["minimo"]),
+                       "Resultado":"Atende" if t["atende"] else "Não atende"} for t in trechos],hide_index=True,width="stretch")
+        if crit_interacao:
+            st.write(f"**Crítico no lote:** {crit_interacao['combinacao']}, lado {crit_interacao['lado']} · "
+                     f"{crit_interacao['n']} studs disponíveis de {crit_interacao['minimo_pinos']} mínimos.")
+        if lote:
+            st.caption("Esta tabela adicional não verifica flexão negativa, cargas concentradas, cortante nem ELS das combinações do lote.")
         for t in detalhes_fases:
             if "pinos" in t and t["pinos"] < t["exigidos"]:
                 st.warning(f"{t['titulo']} · a resistência mista calculada exige {t['exigidos']} studs. Com {t['pinos']} disponíveis, o trecho reprova por interação insuficiente.")
@@ -495,6 +676,11 @@ def exibir(form):
         for item in pendencias:
             st.write("• "+item)
         dados = {**caso_json,"vinculo":vinculo,"pendente":faltas,"resistências_por_trecho":detalhes_fases,"viga":obra,"norma":"NBR 8800:2024 + Errata 1:2025","perfil":nome,
+                 "verificacoes_externas_pendentes":verificacoes_externas,
+                 "borda":dict(distancia_mm=dist_borda,referencia=prova_borda) if bordas else None,
+                 "resultado_diagramas_els":resultado_diagramas,
+                 "interacao_trechos":r["interacao_trechos"],"interacao_lote":lote,
+                 "interacao_lote_critico":crit_interacao,
                  "flecha_por_momentos":memoria_flecha,"posição_stud":pos_stud,"utilização_ELU_viga":indice,"critério_ELU_viga":governante[0],
                  "deck":deck,"origem_bF":origem_bf,"criterio_bF":criterio_bf,
                  "fonte_bF":geometria_deck.fonte if origem_bf == MODOS_BF[0] else None,
@@ -516,7 +702,7 @@ def exibir(form):
 
 
 with st.expander("Abrir caso em JSON"):
-    arquivo=st.file_uploader("Arquivo do Viga Mista LRO",type=["json"],max_upload_size=1)
+    arquivo=st.file_uploader("Arquivo do Viga Mista LRO",type=["json"],max_upload_size=8)
     if st.button("Importar caso",disabled=arquivo is None):
         try:
             iniciais,avisos=ler_caso(arquivo.getvalue())
@@ -524,11 +710,13 @@ with st.expander("Abrir caso em JSON"):
             st.error(str(erro))
         else:
             st.session_state["antes_da_importacao"]=st.session_state.get("ultimo_formulario",{}).copy()
+            st.session_state["origem_anterior"]=st.session_state.get("origem_caso",{})
+            st.session_state["origem_caso"]=origem_json(arquivo.getvalue())
             st.session_state["iniciais"]=iniciais
             st.session_state["revisao"]=st.session_state.get("revisao",0)+1
             st.session_state["avisos_importacao"]=avisos
             versao_importada=json.loads(arquivo.getvalue()).get("versão")
-            st.session_state["conferir_json"]="legado" if versao_importada in ("0.1.0","0.2.0","0.3.0","0.4.0","0.4.1") else "integral"
+            st.session_state["conferir_json"]="legado" if versao_importada in ("0.1.0","0.2.0","0.3.0","0.4.0","0.4.1","0.5.0","0.6.0") else "integral"
             st.rerun()
 if erro_importacao := st.session_state.pop("erro_importacao",None):
     st.error(erro_importacao)
@@ -542,6 +730,7 @@ except ImportacaoInvalida as erro:
     st.session_state["iniciais"]=st.session_state.pop("antes_da_importacao",st.session_state.get("ultimo_formulario",{}))
     st.session_state.pop("conferir_json",None)
     st.session_state.pop("avisos_importacao",None)
+    st.session_state["origem_caso"]=st.session_state.pop("origem_anterior",{})
     st.session_state["revisao"]=st.session_state.get("revisao",0)+1
     st.rerun()
 st.divider()

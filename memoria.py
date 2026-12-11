@@ -45,7 +45,7 @@ def utilizacao(linha):
 
 
 def criterio_governante_viga(checks):
-    return max((linha for linha in checks if (linha[0] in ("Momento positivo","Cortante vertical") or linha[0].startswith("Momento negativo • apoio"))),key=utilizacao)
+    return max((linha for linha in checks if (linha[0] in ("Momento positivo","Cortante vertical") or linha[0].startswith(("Momento negativo • apoio","Momento positivo • ")))),key=utilizacao)
 
 
 def grupo(linha):
@@ -68,7 +68,8 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
     p=c.perfil
     governante=criterio_governante_viga(checks)
     falhas=[l for l in checks if l[1]>l[2]+1e-9]
-    status="REPROVADO" if falhas else ("PENDENTE" if meta.get("pendente") else "APROVADO")
+    pendentes = [*meta.get("pendente", []), *meta.get("verificacoes_externas_pendentes", [])]
+    status="REPROVADO" if falhas else ("PENDENTE" if pendentes else "ATENDE")
     fonte="ABNT NBR 8800:2024 com Errata 1:2025"
     blocos=[("titulo","Memória de cálculo de viga mista"),
             ("p",f"{meta['viga']}  |  {nivel}  |  {fonte}"),
@@ -96,6 +97,8 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
                                 ("mrd","MRd","kN·m")]:
             if chave in t:
                 texto.append(f"{rotulo} = {num(t[chave])} {un}".rstrip())
+        if t.get("referencia_contencao"):
+            texto.append("Detalhe: "+t["referencia_contencao"])
         if "diagrama" in t:
             texto.append(t["diagrama"])
         entradas.append([t["titulo"]," · ".join(texto)])
@@ -103,8 +106,14 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
         if chave.startswith("obra/") and "/msd/" in chave and valor==0:
             _,sinal,i,_,_=chave.split("/")
             entradas.append(["Concretagem",f"Momento {sinal} no trecho {int(i)+1} informado como zero."])
-    if meta.get("pendente"):
-        blocos.extend([("h","Dados pendentes das fases"),*(("p",v) for v in meta["pendente"])])
+    if pendentes:
+        blocos.extend([("h","Verificações e dados pendentes"),*(("p",v) for v in pendentes)])
+    for fase,v in meta.get("confirmacoes_els",{}).items():
+        entradas.append(["Origem da flecha • "+fase,v["referencia"]])
+    if meta.get("borda"):
+        b=meta["borda"]
+        if b.get("referencia"):
+            entradas.append(["Detalhamento de borda",b["referencia"]])
     if meta.get("criterio_bF"):
         entradas.append(["Nervura de concreto",f"bF adotada = {num(c.bf_nervura)} mm. {meta['criterio_bF']}"])
     if not c.paralelo:
@@ -114,6 +123,11 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
             origem = "largura conservadora do fundo" if pos.get("largura_conservadora") else "largura a meia altura"
             valor+=f" · {origem} = {num(pos['w'])} mm · desvio do centro = {num(pos['eixo'])} mm"
         entradas.append(["Posição do stud",valor])
+    if meta.get("resultado_diagramas_els"):
+        f = meta["resultado_diagramas_els"]
+        entradas.append(["Origem dos diagramas ELS",meta["diagramas_ativos_els"]["referencia"]])
+        entradas.append(["Flecha por diagramas ELS",
+            f"{num(f['flecha_mm'])} mm em x = {num(f['abscissa_mm'])} mm. Integração de −M/(EI) por trecho, relativa à corda dos apoios."])
     flecha=meta.get("flecha_por_momentos")
     if flecha:
         entradas.append(["Flecha de serviço",f"Viga biapoiada · flecha no meio do vão = {num(sum(flecha['parcelas_mm']))} mm · limite de projeto = {num(flecha['limite_mm'])} mm"])
@@ -121,6 +135,21 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
         entradas.insert(2,["Perfil soldado",f"d = {num(p.d,1)} mm · tw = {num(p.tw)} mm · mesas b × t superior {num(p.bf,1)} × {num(p.tf)} mm e inferior {num(p.bi,1)} × {num(p.ti)} mm"])
         entradas.insert(3,["Centroide e módulos",f"yCG = {num(p.yc)} mm desde a base · Iy = {num(p.iy_chapas/1e4,1)} cm⁴ · Wx,inf = {num(p.inercia/p.yc/1000)} cm³ · Wx,sup = {num(p.inercia/(p.d-p.yc)/1000)} cm³"])
     blocos.append(("tbl",(["Entrada","Valor adotado"],entradas,[.28,.72])))
+    if meta.get("interacao_trechos"):
+        linhas_interacao = [("Caso principal",t) for t in meta["interacao_trechos"]]
+        if critico := meta.get("interacao_lote_critico"):
+            linhas_interacao.append((critico["combinacao"],critico))
+        blocos.extend([("h","Interação mínima por trecho"),
+            ("tbl",(["Combinação / lado","Intervalo (mm)","Studs: disp. / mín.","η disp. / mín. (%)","Estado"],
+                [[f"{comb} / {t['lado']}",f"{num(t['inicio_mm'])} a {num(t['fim_mm'])}",
+                  f"{t['n']} / {t['minimo_pinos']}",f"{num(t['eta']*100)} / {num(t['minimo']*100)}",
+                  "Atende" if t["atende"] else "Não atende"] for comb,t in linhas_interacao],
+                 [.22,.23,.17,.21,.17]))])
+        if critico:
+            total = len(meta["interacao_lote"])//2
+            blocos.append(("p",f"O lote inclui {total} regiões positivas. A tabela destaca o trecho crítico do lote. "
+                                 "A checagem adicional abrange somente a flexão positiva e a interação mínima. "
+                                 "Os resultados completos por combinação e trecho constam no JSON."))
     if detalhada:
         blocos.extend([("h","Distribuição dos conectores"),("img",figuras[1]),
             ("p",f"Primeira estação a {num(c.primeira)} mm do apoio esquerdo. {r['n_total']} pinos instalados. "
@@ -214,7 +243,7 @@ def pdf(blocos):
             seq.append(tab)
         else:
             tam={"titulo":20,"h":13,"sub":10,"status":12,"p":9}[tipo]
-            cor=(VERDE if item.startswith("APROVADO") else ("956315" if item.startswith("PENDENTE") else VERMELHO)) if tipo=="status" else AZUL
+            cor=(VERDE if item.startswith(("APROVADO","ATENDE")) else ("956315" if item.startswith("PENDENTE") else VERMELHO)) if tipo=="status" else AZUL
             seq.append(par(item,tam,cor,tipo!="p",7 if tipo in ("h","sub","status") else 0,4,tipo in ("h","sub","titulo")))
     def margem(canv,doc):
         canv.setFont("VigaSans",8)
@@ -299,7 +328,7 @@ def word(blocos):
                 rr.font.color.rgb=RGBColor.from_string("172C34")
             if tipo=="status":
                 rr.bold=True
-                rr.font.color.rgb=RGBColor.from_string(VERDE if item.startswith("APROVADO") else ("956315" if item.startswith("PENDENTE") else VERMELHO))
+                rr.font.color.rgb=RGBColor.from_string(VERDE if item.startswith(("APROVADO","ATENDE")) else ("956315" if item.startswith("PENDENTE") else VERMELHO))
     out=BytesIO()
     doc.save(out)
     return out.getvalue()

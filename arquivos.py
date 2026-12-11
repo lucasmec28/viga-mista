@@ -4,14 +4,14 @@ from math import isfinite
 
 from catalogos import BITOLAS, DECKS, MODOS_BF, PINOS
 
-VERSAO = "0.5.0"
+VERSAO = "0.7.0"
 FORMATO = "lro.viga-mista/1"
-LIMITE = 1_000_000
+LIMITE = 8_000_000
 
 
 def ler_caso(conteudo):
     if len(conteudo) > LIMITE:
-        raise ValueError("O arquivo excede 1 MB.")
+        raise ValueError("O arquivo excede 8 MB.")
     try:
         dados = json.loads(conteudo)
     except (ValueError, UnicodeError, RecursionError) as erro:

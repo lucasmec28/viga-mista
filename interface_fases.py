@@ -59,6 +59,11 @@ def trecho_aco(form, p, nome, fy, titulo, chave, unid, conv, msd, mesa):
         opt["mrd"] = momento(form,"MRd do aço incluindo instabilidades • "+titulo,chave+"/mrd",unid,conv,.001)
     elif metodo == CONTINUA:
         st.caption("Adote esta condição somente se o sistema de contenção da mesa comprimida tiver resistência e rigidez verificadas para esta fase.")
+        referencia = form.text_input("Referência da contenção verificada • "+titulo, "",
+                                    key=chave+"/prova_contencao",help="Indique o detalhe ou a verificação da contenção física.")
+        if not referencia.strip():
+            return None
+        extras["referencia_contencao"] = referencia.strip()
     if msd is None or p is None or metodo not in metodos or any(v is None for v in opt.values()):
         return None
     dados = resistencia_aco(p,nome,fy,metodo,**opt)
@@ -103,6 +108,8 @@ def concretagem(form,p,nome,fy,unid,conv):
     if checks:
         st.write("**Concretagem · resultados disponíveis**")
         for titulo,s,d,u,_ in checks:
+            if titulo == "Construção • flecha relativa":
+                continue  # A confirmação da origem vem após reunir o formulário completo.
             valores=f"{s:.2f} / {d:.2f}".replace(".",",")
             st.write(f"{titulo} · {valores} {u} · **{'ATENDE' if s<=d+1e-9 else 'NÃO ATENDE'}**")
     return checks, detalhes, faltas

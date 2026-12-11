@@ -39,6 +39,14 @@ Em **Viga e laje**, escolha os vínculos da fase final. Em **Esforços e fases**
 - **Região negativa após a cura.** Cada apoio aceita o perfil isolado conforme L.1.1.2 d, ou a seção fissurada com a armadura longitudinal efetiva e ancorada. Na opção mista, L.2.4 exige interação completa no trecho negativo e limites de compacidade. A resistência inclui a redução por distorção de L.2.5. O método simplificado usa Cdist do diagrama aplicável e exige mesas contidas lateralmente nos apoios. A alternativa usa Mcr de um modelo com distorção. A implementação plástica abrange perfis duplamente simétricos com linha neutra na alma plana. A opção de aço isolado permite levar em conta a mesa tracionada continuamente contida nas condições de 5.4.2.4 a.
 - **Hipóteses de cálculo do aço.** Perfil compacto e duplamente simétrico, flexão no eixo forte, sem furos, D.2.1 e D.2.2. Para o perfil soldado são usadas propriedades de chapas finas. Para os laminados são usadas as constantes tabeladas pela Gerdau. O método permite informar MRd de projeto para outros domínios. O modelo de momento crítico com altura de carga segue a expressão (1) de [NCCI SN003b](https://steelconstruction.info/upload/Wiki-Files/0/0f/SN003b.pdf). A resistência de cálculo e os coeficientes de segurança seguem a NBR 8800.
 
+## Borda, rastreabilidade e flecha no 0.6.0
+
+- **Vigas de borda:** o campo de afastamento aparece apenas nesse caso. É medido entre o eixo do stud extremo e a face livre da laje, independentemente da largura colaborante. O app verifica o mínimo de 6 diâmetros; a costura, a ancoragem e, quando necessário, o laço devem ter referência de verificação externa.
+- **Contenção contínua:** informe o detalhe da contenção da mesa comprimida para calcular por essa opção. O ponto de momento nulo e o engaste do modelo não definem, sozinhos, a contenção. Declare também eventual inversão de momento da viga biapoiada; a verificação numérica dessa inversão fica a cargo da análise do trecho.
+- **Flecha informada:** registre o modelo/revisão e a combinação de serviço. O valor fica pendente ao alterar entradas do caso ou ao abrir um arquivo sem a confirmação para aquelas entradas. Os documentos deixam explícito o que não foi verificado. Resultados importados não substituem o cálculo; informações de origem guardadas nos casos R27 são preservadas para consulta.
+- **Diagramas por fase (opcional):** carregue CSV em UTF-8, separado por ponto e vírgula, com `fase;xi_mm;xf_mm;mi_kNm;mf_kNm;ix_cm4`. Nomeie as fases `aco`, `curta` e `longa`; as ausentes podem ser omitidas. Para cada fase informada, cubra o mesmo vão inteiro, sem lacunas ou sobreposições. Os momentos são incrementos assinados e a inércia efetiva de cada segmento é informada. O app integra a curvatura e procura a flecha em relação à corda em todo o vão. O momento positivo gera flecha positiva para baixo.
+- **Limite do modo CSV:** não resolve as forças, a redistribuição da estrutura ou a troca de vínculos; seus diagramas precisam vir de uma análise por fases coerente, incluindo o efeito da desescora quando houver. Use distribuição suficientemente refinada para carga distribuída. Os arquivos anteriores continuam importáveis e não ganham verificações que não foram feitas.
+
 ## Perfis de aço
 
 A seleção inclui as 99 bitolas W e 8 HP da Tabela de Bitolas Gerdau (11/2018); o perfil inicial continua sendo o W 310 × 38,7. Para laminados são usados a área e o Ix tabelados, com os raios de concordância incluídos.
@@ -68,3 +76,19 @@ Use **Abrir caso em JSON** no início do formulário. **Resultados e Robot → A
 As figuras usam os dados do formulário. O corte da viga apresenta a largura efetiva em cada lado, as cotas indicam altura total, capa, nervura e altura instalada do stud. O detalhe do deck mostra também a largura da nervura, o diâmetro, a projeção e o cobrimento do pino e a vista longitudinal reproduz as estações até os apoios. Os desenhos são esquemáticos para fins de cálculo.
 
 A [conferência com o exemplo 1A do CBCA](docs/AUDITORIA_CBCA.md) documenta os resultados e as diferenças de critério frente à NBR 8800:2024.
+
+## Interação mínima dos studs (0.7.0)
+
+O caso principal mostra, nos resultados e na memória, os conectores existentes e mínimos
+entre o pico positivo e cada ponto de momento nulo adjacente, com o grau disponível e o
+mínimo de L.2.3.1.1.2. Um trecho sem studs reprova o critério, em vez de ocultar os resultados.
+
+Para a mesma viga, use **Esforços e fases → Combinações adicionais · interação dos studs**
+e cole o CSV do modelo: `combinacao;zero_esq_mm;pico_mm;zero_dir_mm;msd_kNm`.
+Importe regiões positivas por combinação, não a envoltória. É uma tabela resumida
+preparada a partir dos diagramas, não um importador direto de RTD nem do CSV bruto do Robot.
+A geometria e a distribuição regular de studs são as mesmas em todo o lote; use um caso
+por tramo e distribuição. No lote são verificadas apenas flexão positiva e interação mínima,
+não a distribuição em seções críticas com cargas concentradas, os apoios, o cortante ou ELS.
+O Word destaca o trecho governante do lote e o JSON mantém todos os resultados.
+Sem confirmação de cobertura, o resultado não significa aprovação de todo o modelo.
