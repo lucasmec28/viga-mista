@@ -1,6 +1,6 @@
 # Viga mista LRO
 
-Verificador Streamlit em português para viga de piso I com mesas centradas na alma, prismática, biapoiada ou com momentos negativos nos apoios, de alma cheia compacta, com steel deck e pinos de cabeça soldados através da fôrma. ABNT NBR 8800:2024 com a Errata 1 de 25/02/2025. Versão 0.5.0.
+Verificador Streamlit em português para viga de piso I com mesas centradas na alma, prismática, biapoiada ou com momentos negativos nos apoios, de alma cheia compacta, com steel deck e pinos de cabeça soldados através da fôrma. ABNT NBR 8800:2024 com a Errata 1 de 25/02/2025. Versão 0.8.0.
 
 ## Execução
 
@@ -92,3 +92,13 @@ por tramo e distribuição. No lote são verificadas apenas flexão positiva e i
 não a distribuição em seções críticas com cargas concentradas, os apoios, o cortante ou ELS.
 O Word destaca o trecho governante do lote e o JSON mantém todos os resultados.
 Sem confirmação de cobertura, o resultado não significa aprovação de todo o modelo.
+
+## Fechamento com interação completa (0.8.0)
+
+- Casos novos abrem em **Fechamento**: o app exige ΣQRd ≥ Fhd dos dois lados de cada pico positivo. É uma restrição conservadora do aplicativo para este modo, não uma exigência universal da norma. **Estudo** mantém o diagnóstico com interação parcial e não fecha o projeto. Casos anteriores abrem em Estudo para não trocar a hipótese silenciosamente.
+- A largura de uma biapoiada usa L/8 do vão inteiro; os zeros internos só delimitam a região positiva para contar pinos e calcular o mínimo parcial. Em contínuas/semicontínuas, a largura usa a distância entre zeros. Na biapoiada com inversão, informe os zeros da combinação. A inversão e a seção negativa fora dos apoios são verificadas externamente.
+- A opção **Posições reais dos studs** substitui a malha regular. O app confere os vãos entre estações; o número por estação e o QRd conservador são constantes. Verifique no detalhe a modulação e a solda em obra, inclusive quando o passo é variável.
+- Seções com cargas concentradas podem ser verificadas tanto no caso manual quanto em CSV separado, vinculado à combinação e ao pico. O cálculo adota QRd constante; não extrapola para mudança de seção do perfil ou studs com resistências diferentes.
+- Na borda, além do afastamento, o modo Fechamento calcula a tração no laço e verifica o posicionamento vertical quando aplicável. Ancoragem e demais superfícies de costura continuam no detalhamento. O cálculo d-d permanece restrito ao seu domínio.
+- Para a combinação rara, o modo Fechamento calcula tensões no aço nas duas mesas da região positiva com interação completa. Nos apoios, quando solicitado, calcula as tensões das mesas e da armadura efetiva se considerada, no modelo fissurado com Es = 210 GPa (NBR 6118, 8.3.5, na falta de valor específico). Não substitui verificação de fissuração, vibração ou combinações não informadas.
+- O fechamento documenta referências externas do modelo, laje, detalhamento e condições não calculadas. O app não resolve o pórtico, não define apoios/escoras e não verifica automaticamente toda a laje, todas as superfícies de costura, ancoragem, soldas, ligação, efeitos locais ou todos os esforços do Robot. Referências externas não representam validação desses documentos pelo programa; a seleção e a conferência cabem ao responsável técnico.

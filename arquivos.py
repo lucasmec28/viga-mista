@@ -2,9 +2,10 @@
 import json
 from math import isfinite
 
+from fechamento import ESTUDO, MODO
 from catalogos import BITOLAS, DECKS, MODOS_BF, PINOS
 
-VERSAO = "0.7.0"
+VERSAO = "0.8.0"
 FORMATO = "lro.viga-mista/1"
 LIMITE = 8_000_000
 
@@ -84,6 +85,9 @@ def ler_caso(conteudo):
                     campos[pref+"/mrd/"+unidade] = campos.pop(res)
             if "Construção • máximo |VSd| (kN)" in campos:
                 campos["obra/vsd"] = campos.pop("Construção • máximo |VSd| (kN)")
+    if dados.get("versão") != VERSAO and MODO not in campos:
+        campos[MODO]=ESTUDO
+        avisos.append("Caso anterior aberto em Estudo para manter as hipóteses de interação. Selecione Fechamento para exigir interação completa e registrar as verificações complementares.")
     return campos, avisos
 
 

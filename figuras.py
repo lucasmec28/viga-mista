@@ -54,7 +54,7 @@ def secao(c,largura_definida=True):
     # Recorte em escala junto à viga. A largura efetiva integral é cotada no quadro.
     largura_aco=max(p.bf,p.bi)
     janela=max(largura_aco*.9,p.d*.70)
-    limite=c.le_positivo/8 if largura_definida else janela
+    limite=c.base_largura/8 if largura_definida else janela
     be=min(limite,c.largura_esq)
     bd=min(limite,c.largura_dir)
     xe,xd=-min(be,janela),min(bd,janela)
@@ -114,7 +114,7 @@ def longitudinal(c,r):
     ax.vlines(r["posicoes"],.10,.55,color=PINO,lw=1)
     ax.vlines(c.x_max,-.25,.83,color=TRACO,linestyles="dashed",lw=1.3)
     for x in (0,c.vao):
-        if c.nulo_dir is None:
+        if c.largura_por_vao or c.nulo_dir is None:
             ax.plot(x,-.14,marker="^",ms=8,color=ACO)
         else:
             ax.vlines(x,-.28,.32,color=ACO,lw=3)
@@ -126,7 +126,8 @@ def longitudinal(c,r):
     ax.text(c.x_max,.94,"M máximo",ha="center",fontsize=9,color=TRACO)
     ax.text(0,-.48,"A  ·  0 mm",ha="left",fontsize=9)
     ax.text(c.vao,-.48,f"B  ·  {n(c.vao)} mm",ha="right",fontsize=9)
-    ax.text(.5,-.16,f"{r['ne']} pinos entre o zero esquerdo e M+   ·   {r['nd']} entre M+ e o zero direito   ·   passo {n(c.passo)} mm",
+    arranjo = "estações informadas" if c.estacoes_reais else f"passo {n(c.passo)} mm"
+    ax.text(.5,-.16,f"{r['ne']} pinos entre o zero esquerdo e M+   ·   {r['nd']} entre M+ e o zero direito   ·   {arranjo}",
             transform=ax.transAxes,ha="center",fontsize=9,color=TEXTO)
     ax.set(xlim=(-.06*c.vao,1.06*c.vao),ylim=(-.60,1.20))
     return png(fig)

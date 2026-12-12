@@ -11,6 +11,7 @@ from streamlit.testing.v1 import AppTest
 
 from arquivos import FORMATO, ler_caso
 from calculo import verifica
+from fechamento import MODO, ESTUDO
 from figuras import secao, longitudinal
 from memoria import conteudo, pdf, word
 from test_calculo import referencia
@@ -21,6 +22,7 @@ APP=Path(__file__).resolve().parents[1]/"app.py"
 class Arquivos(unittest.TestCase):
     def test_importa_recalcula_edita_e_reverte(self):
         app=AppTest.from_file(str(APP),default_timeout=25).run()
+        next(v for v in app.selectbox if v.label==MODO).select(ESTUDO).run()
         f=app.session_state["ultimo_formulario"].copy()
         f["msdkN·m"]=1000.0
         f["Identificação da viga ou combinação"]="Viga importada"

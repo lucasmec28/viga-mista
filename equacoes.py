@@ -179,7 +179,7 @@ def desenvolvimento(c,r,checks,meta):
     dados=meta.get("formulario",{})
     for lado,tag,lim in [("esquerdo","E",c.largura_esq),("direito","D",c.largura_dir)]:
         criterio=dados.get("lado"+lado)
-        limites=["L_pos/8"]
+        limites=["L/8" if c.largura_por_vao else "L_pos/8"]
         for prefixo,simb,div in [("Eixo a eixo até a viga","S","/2"),("Eixo até a borda","B","")]:
             campo=f"{prefixo} • {lado} (mm)"
             if campo in dados:
@@ -214,8 +214,12 @@ def desenvolvimento(c,r,checks,meta):
     eq("Q_c","A_cs*sqrt(f_ck*E_c)/(2*γ_cs*1000)","kN")
     eq("Q_s","R_g*R_p*A_cs*f_u/(γ_cs*1000)","kN")
     eq("Q_Rd","min(Q_c,Q_s)","kN")
-    eq("N_est","ceil((L-x_1)/s)","estações")
-    nota(f"Estações em xᵢ = x₁ + i · s, com i iniciando em zero e xᵢ < L. Primeiro centro em {numero(c.primeira)} mm, passo de {numero(c.passo)} mm e seção de momento máximo em {numero(c.x_max)} mm.")
+    if c.estacoes_reais:
+        v["N_est"]=len(r["posicoes"])
+        nota("As estações são as posições de projeto fornecidas manualmente; os intervalos são medidos entre estações consecutivas.")
+    else:
+        eq("N_est","ceil((L-x_1)/s)","estações")
+        nota(f"Estações em xᵢ = x₁ + i · s, com i iniciando em zero e xᵢ < L. Primeiro centro em {numero(c.primeira)} mm, passo de {numero(c.passo)} mm e seção de momento máximo em {numero(c.x_max)} mm.")
     v["N_E"]=r["ne"]//c.pinos_linha
     v["N_D"]=r["nd"]//c.pinos_linha
     nota("NE e ND contam as estações entre M máximo e o ponto de momento nulo de cada lado, excluindo as extremidades.")
@@ -259,6 +263,9 @@ def desenvolvimento(c,r,checks,meta):
     eq("η_0","1-E/(580*f_y)*(0.75-0.45*ρ_f-(0.030-0.015*ρ_f)*L_e)")
     eq("η_lim","0.4*c_r*(1+0.8*ρ_f)")
     eq("η_mín","min(1,max(η_lim,c_p*c_r**2*η_0))")
+    if c.exige_completa:
+        eq("η_req","1")
+        nota("Interação completa é o escopo adotado para fechamento; o grau calculado para interação parcial é apenas informativo.")
     sec("Cisalhamento vertical do perfil")
     eq("A_w","d*t_w","mm²")
     eq("λ_p","1.10*sqrt(k_v*E/f_y)")
@@ -407,6 +414,9 @@ def desenvolvimento(c,r,checks,meta):
     sec("Verificações individuais")
     nota("Cada critério é apresentado com seu limite de aceitação e a comparação numérica do caso. Os esforços de construção, a resistência à flexão do aço na montagem e a flecha relativa são dados da análise do projeto quando essas opções são usadas.")
     v.update(L_com=c.comprimento_comercial,s_t=c.afast_transv,s_fix=c.passo_fix_forma,c_req=c.cob_req)
+    for nome,s_req,d_disp,_,_ in checks:
+        if nome=="Espaçamento longitudinal mínimo": v["s_calc_min"]=d_disp
+        if nome=="Espaçamento longitudinal máximo": v["s_calc_max"]=s_req
     max_passo="min(8*H,915)" if not c.paralelo else "8*H"
     min_larg="50+4*d_s*(g-1)" if c.paralelo and c.hf>=40 else "50"
     expressoes={
@@ -415,8 +425,8 @@ def desenvolvimento(c,r,checks,meta):
         "Largura útil da nervura":(min_larg,"b_F"),"Diâmetro do fuste":("d_s","19"),
         "Capa acima da fôrma":("50","H-h_F"),"Projeção do pino acima da fôrma":("40","h_s-h_F"),
         "Cobrimento sobre a cabeça":("max(10,c_req)","H-h_s"),"Altura instalada mínima":("4*d_s","h_s"),
-        "Altura instalada × comprimento comercial":("h_s","L_com"),"Espaçamento longitudinal mínimo":("4*d_s","s"),
-        "Espaçamento longitudinal máximo":("s",max_passo),"Espaçamento transversal mínimo":("4*d_s","s_t"),
+        "Altura instalada × comprimento comercial":("h_s","L_com"),"Espaçamento longitudinal mínimo":("4*d_s","s_calc_min"),
+        "Espaçamento longitudinal máximo":("s_calc_max",max_passo),"Espaçamento transversal mínimo":("4*d_s","s_t"),
         "Ocupação transversal pelos fustes":("(g-1)*s_t+d_s","b_f"),"Diâmetro × espessura da mesa":("d_s","2.5*t_f"),
         "Fixações da fôrma contra arrancamento":("s_fix","450"),
         "Costura • seção d-d • fluxo longitudinal":("v_Sd","v_Rd"),"Costura mínima em cada plano d-d":("A_mín","A_t"),

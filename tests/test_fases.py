@@ -90,6 +90,8 @@ class Fases(unittest.TestCase):
             a=AppTest.from_file(str(APP),default_timeout=25).run()
             def valor(tipo,key,v):
                 getattr(a,tipo)(key="vm/0/"+key).set_value(v)
+            from fechamento import MODO, ESTUDO
+            valor("selectbox",MODO,ESTUDO)
             valor("selectbox","Vínculos da viga na fase final",FIXA)
             a.run()
             self.assertFalse(a.metric)

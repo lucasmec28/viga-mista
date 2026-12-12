@@ -52,7 +52,7 @@ def grupo(linha):
     nome,_,_,_,ref=linha
     if nome.startswith("Construção"):
         return "Construção"
-    if nome.startswith(("Tração de serviço","Flecha")):
+    if nome.startswith(("Tração de serviço","Tensão de serviço","Flecha")):
         return "Serviço"
     if nome.startswith("Costura"):
         return "Costura"
@@ -135,6 +135,17 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
         entradas.insert(2,["Perfil soldado",f"d = {num(p.d,1)} mm · tw = {num(p.tw)} mm · mesas b × t superior {num(p.bf,1)} × {num(p.tf)} mm e inferior {num(p.bi,1)} × {num(p.ti)} mm"])
         entradas.insert(3,["Centroide e módulos",f"yCG = {num(p.yc)} mm desde a base · Iy = {num(p.iy_chapas/1e4,1)} cm⁴ · Wx,inf = {num(p.inercia/p.yc/1000)} cm³ · Wx,sup = {num(p.inercia/(p.d-p.yc)/1000)} cm³"])
     blocos.append(("tbl",(["Entrada","Valor adotado"],entradas,[.28,.72])))
+    if meta.get("modo_fechamento"):
+        blocos.extend([("h","Escopo das verificações"),("p",meta["modo_fechamento"])])
+        if c.exige_completa:
+            blocos.append(("p","O fechamento exige interação completa em ambos os trechos de cada região positiva. As referências externas são declaradas no caso e não são recalculadas neste documento."))
+            if r["eta"]<1-1e-9:
+                blocos.append(("p","A interação completa não foi atingida no caso principal. MRd e rigidez desse arranjo parcial são apresentados apenas para diagnóstico."))
+    if meta.get("externos_confirmados"):
+        blocos.append(("p","Verificações complementares declaradas como atendidas pelo responsável. A declaração não resulta de avaliação numérica do app."))
+    if meta.get("referencias_externas_registradas"):
+        blocos.append(("tbl",(["Verificação externa","Documento, revisão ou item"],
+            [[v["titulo"],v["referencia"]] for v in meta["referencias_externas_registradas"]],[.37,.63])))
     if meta.get("interacao_trechos"):
         linhas_interacao = [("Caso principal",t) for t in meta["interacao_trechos"]]
         if critico := meta.get("interacao_lote_critico"):
@@ -148,11 +159,20 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
         if critico:
             total = len(meta["interacao_lote"])//2
             blocos.append(("p",f"O lote inclui {total} regiões positivas. A tabela destaca o trecho crítico do lote. "
-                                 "A checagem adicional abrange somente a flexão positiva e a interação mínima. "
-                                 "Os resultados completos por combinação e trecho constam no JSON."))
+                                 "O lote de regiões verifica flexão positiva e interação; as seções críticas são processadas à parte quando informadas. "
+                                 "Os resultados por combinação e trecho constam no JSON."))
+    if meta.get("secoes_criticas_lote"):
+        blocos.append(("p",f"Foram verificadas {len(meta['secoes_criticas_lote'])} seções críticas do lote conforme L.4.3.1. "
+                            "A condição governante consta na tabela de verificações."))
+    if meta.get("tensoes_els_apoios"):
+        linhas = [[t["lado"],num(t["pre"]),num(t["pos"]),num(t["inferior"]),num(t["superior"]),
+                  num(t["armadura"]) if t["armadura"] is not None else "—"] for t in meta["tensoes_els_apoios"]]
+        blocos.extend([("h","Tensões de serviço nos apoios"),
+            ("p","Momentos em kN·m e tensões em MPa. Tração positiva; seção fissurada no apoio quando há armadura considerada. Sem crédito ao concreto tracionado."),
+            ("tbl",(["Apoio","M pré","M pós","Mesa inf.","Mesa sup.","Armadura"],linhas,[.17,.14,.14,.17,.17,.21]))])
     if detalhada:
         blocos.extend([("h","Distribuição dos conectores"),("img",figuras[1]),
-            ("p",f"Primeira estação a {num(c.primeira)} mm do apoio esquerdo. {r['n_total']} pinos instalados. "
+            ("p",f"Primeira estação a {num(r['posicoes'][0])} mm do apoio esquerdo. {r['n_total']} pinos instalados. "
                  f"Para interação completa são necessários {r['n_integral']} por trecho. Os pinos coincidentes com M máximo ficam fora da contagem de ambos os trechos."),
             ("h","Desenvolvimento do cálculo")])
         if len(figuras)>2:
@@ -173,7 +193,7 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
             q=pi*c.diametro**2/4
             lp=1.10*sqrt(5.34*200000/c.fy)
             descricoes=[
-                ("Largura efetiva • L.2.2",f"Limite Le/8 = {num(c.le_positivo/8)} mm por lado. Após os limites geométricos, b = {num(r['b'])} mm e tc = {num(r['tc'])} mm."),
+                ("Largura efetiva • L.2.2",f"Limite de largura = {num(c.base_largura/8)} mm por lado. Após os limites geométricos, b = {num(r['b'])} mm e tc = {num(r['tc'])} mm."),
                 ("Propriedades de cálculo",f"fyd = fy/1,10 = {num(fyd)} MPa. fcd = fck/1,40 = {num(fcd)} MPa. Coeficiente ηc = {num(coef,3)}."),
                 ("Pino com cabeça • L.4.2.1",f"Acs = πd²/4 = {num(q)} mm². Rg = {num(r['rg'])}, Rp = {num(r['rp'])}, γcs = 1,25. "
                  f"0,5 Acs √(fck Ec)/γcs = {num(r['qc'])} kN. Rg Rp Acs fu/γcs = {num(r['qs'])} kN. O menor ramo dá QRd = {num(r['q'])} kN."),

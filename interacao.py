@@ -66,3 +66,47 @@ def verificar_lote(caso, regioes):
             linhas.append(dict(combinacao=comb,pico_mm=p,msd_kNm=m,mrd_kNm=r["mrd"],
                                qrd_kN=r["q"], fhd_kN=r["fhd"], b_efetiva_mm=r["b"], **trecho))
     return linhas
+
+MODELO_CRITICAS = "combinacao;pico_mm;secao_mm;msd_kNm\n"
+
+def criticas_lote(caso, regioes, conteudo, mra):
+    """L.4.3.1 com QRd constante; os valores informados são da mesma combinação."""
+    from calculo import verifica, secao_critica
+    if len(conteudo.encode("utf-8"))>300_000 or not mra or not isfinite(mra) or mra<=0:
+        raise ValueError("Informe Ma,Rd para FLA e uma tabela de seções até 300 kB.")
+    leitor=csv.reader(StringIO(conteudo.lstrip("\ufeff")),delimiter=";")
+    if next(leitor,[])!=MODELO_CRITICAS.strip().split(";"):
+        raise ValueError("Use o cabeçalho de seções críticas do lote.")
+    mapa={(comb,p):(e,d,m) for comb,e,p,d,m in regioes}
+    cache={}
+    res=[]
+    vistas=set()
+    for row in leitor:
+        if not any(x.strip() for x in row):
+            continue
+        if len(row)!=4 or len(vistas)>=3000:
+            raise ValueError(f"Linha {leitor.line_num}: use quatro colunas, até 3.000 seções.")
+        comb=row[0].strip()
+        try:
+            pico,x,msd=(float(x.replace(",",".")) for x in row[1:])
+        except ValueError as erro:
+            raise ValueError(f"Linha {leitor.line_num}: coordenadas ou momento inválidos.") from erro
+        k=(comb,pico)
+        if not all(map(isfinite,(pico,x,msd))) or k not in mapa:
+            raise ValueError(f"Linha {leitor.line_num}: use uma combinação e pico da tabela de regiões positivas.")
+        e,d,m=mapa[k]
+        if not e<x<d or not 0<=msd<=m or (k,x) in vistas:
+            raise ValueError(f"Linha {leitor.line_num}: seção fora da região positiva, repetida ou momento incompatível com o pico.")
+        vistas.add((k,x))
+        if abs(x-pico)<1e-7:
+            if abs(msd-m)>1e-6:
+                raise ValueError("O momento na seção coincidente precisa ser igual ao do pico.")
+            continue
+        if k not in cache:
+            c=replace(caso,nulo_esq=e,x_max=pico,nulo_dir=d,msd=m)
+            cache[k]=(c,verifica(c))
+        req,disp=secao_critica(*cache[k],x,msd,mra)
+        res.append(dict(combinacao=comb,pico_mm=pico,secao_mm=x,msd_kNm=msd,requeridos=req,disponiveis=disp))
+    if not vistas:
+        raise ValueError("Nenhuma seção crítica do lote foi informada.")
+    return res

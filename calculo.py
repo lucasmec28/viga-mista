@@ -109,6 +109,13 @@ class Caso:
     escorada: bool
     nulo_esq: float = 0.0
     nulo_dir: float | None = None
+    largura_por_vao: bool = False
+    exige_completa: bool = False
+    estacoes_reais: tuple = ()
+
+    @property
+    def base_largura(self):
+        return self.vao if self.largura_por_vao else self.le_positivo
 
     @property
     def fim_positivo(self):
@@ -180,7 +187,7 @@ def verifica(c):
     if not 0 <= c.nulo_esq < c.x_max < c.fim_positivo <= c.vao:
         raise ValueError('M máximo deve ficar entre os dois pontos de momento nulo, dentro do vão.')
     tc = c.altura_laje-c.hf
-    b = min(c.le_positivo/8, c.largura_esq) + min(c.le_positivo/8, c.largura_dir)
+    b = min(c.base_largura/8, c.largura_esq) + min(c.base_largura/8, c.largura_dir)
     if tc <= 0 or b <= 0:
         raise ValueError("Informe uma capa de concreto e uma largura colaborante positivas.")
     esbeltez = p.h_plana/p.tw
@@ -201,7 +208,17 @@ def verifica(c):
     n_estacoes = ceil((c.vao-c.primeira)/c.passo)
     if n_estacoes > 5000:
         raise ValueError("Confira o passo e o vão em milímetros.")
-    posicoes = [c.primeira+i*c.passo for i in range(n_estacoes) if c.primeira+i*c.passo < c.vao]
+    posicoes = list(c.estacoes_reais) if c.estacoes_reais else [
+        c.primeira+i*c.passo for i in range(n_estacoes) if c.primeira+i*c.passo < c.vao]
+    if (not posicoes or len(posicoes)>5000 or not all(0 < x < c.vao for x in posicoes)
+            or any(b-a<1e-7 for a,b in zip(posicoes,posicoes[1:]))):
+        raise ValueError("Confira a sequência das estações dos conectores.")
+    intervalos = [x2-x1 for x1,x2 in zip(posicoes,posicoes[1:])]
+    passo_min = min(intervalos) if intervalos else c.passo
+    passo_max = max(intervalos) if intervalos else c.passo
+    if c.estacoes_reais and not c.paralelo:
+        if any(abs((x-c.primeira)/c.passo-round((x-c.primeira)/c.passo))*c.passo>.1 for x in posicoes):
+            raise ValueError("Há estações fora da malha de nervuras adotada. Para arranjo irregular transversal, use o passo de uma nervura e uma primeira estação alinhada.")
     ne = contar(posicoes,c.nulo_esq,c.x_max,c.pinos_linha)
     nd = contar(posicoes,c.x_max,c.fim_positivo,c.pinos_linha)
     n = min(ne, nd)
@@ -216,11 +233,12 @@ def verifica(c):
     rho = p.rho
     eta0 = 1-E/(580*c.fy)*(0.75-0.45*rho-(0.030-0.015*rho)*c.le_positivo/1000)
     eta_min = min(1, max(0.4*cr*(1+0.8*rho), (1 if c.escorada else 0.85)*cr**2*eta0))
+    eta_requerida = 1.0 if c.exige_completa else eta_min
     vrd = cortante_aco(p,c.fy)
     checks = [
         ("Momento positivo", c.msd, mrd, "kN·m", "L.2.3.1.1"),
         ("Cortante vertical", c.vsd, vrd, "kN", "L.3 / 5.4.3"),
-        ("Grau mínimo de interação", eta_min, eta, "fração", "L.2.3.1.1.2"),
+        ("Grau mínimo de interação", eta_requerida, eta, "fração", "L.2.3.1.1.2"),
         ("Altura da nervura", c.hf, 75, "mm", "L.2.6.1"),
         ("Largura útil da nervura", 50+(4*c.diametro*(c.pinos_linha-1) if c.paralelo and c.hf >= 40 else 0),
          c.bf_nervura, "mm", "L.2.6"),
@@ -230,8 +248,8 @@ def verifica(c):
         ("Cobrimento sobre a cabeça", max(10, c.cob_req), c.altura_laje-c.altura_pino, "mm", "L.4.1 / L.4.4.3"),
         ("Altura instalada mínima", 4*c.diametro, c.altura_pino, "mm", "L.4.1"),
         ("Altura instalada × comprimento comercial", c.altura_pino, c.comprimento_comercial, "mm", "Geometria"),
-        ("Espaçamento longitudinal mínimo", 4*c.diametro, c.passo, "mm", "L.4.3.4"),
-        ("Espaçamento longitudinal máximo", c.passo, min(8*c.altura_laje, float('inf') if c.paralelo else 915),
+        ("Espaçamento longitudinal mínimo", 4*c.diametro, passo_min, "mm", "L.4.3.4"),
+        ("Espaçamento longitudinal máximo", passo_max, min(8*c.altura_laje, float('inf') if c.paralelo else 915),
          "mm", "L.4.3.3"),
     ]
     if c.pinos_linha > 1:
@@ -244,8 +262,8 @@ def verifica(c):
         checks.append(("Fixações da fôrma contra arrancamento", c.passo_fix_forma, 450, "mm", "L.2.6.2"))
     return dict(b=b, tc=tc, q=q/1000, qc=qc/1000, qs=qs/1000, rg=rg, rp=rp, ne=ne, nd=nd,
                 n_total=len(posicoes)*c.pinos_linha, posicoes=posicoes, fhd=fhd/1000,
-                n_integral=ceil(fhd/q), eta=eta, eta_min=eta_min, bloco=bloco, mrd=mrd, vrd=vrd,
-                interacao_trechos=por_lado(c.nulo_esq,c.x_max,c.fim_positivo,ne,nd,q,fhd,eta_min),
+                n_integral=ceil(fhd/q), eta=eta, eta_min=eta_min, eta_requerida=eta_requerida, bloco=bloco, mrd=mrd, vrd=vrd,
+                interacao_trechos=por_lado(c.nulo_esq,c.x_max,c.fim_positivo,ne,nd,q,fhd,eta_requerida),
                 curta=rigidez(p,b,tc,c.hf,E/c.ec,eta), longa=rigidez(p,b,tc,c.hf,3*E/c.ec,eta),
                 checks=checks)
 
@@ -265,12 +283,14 @@ def secao_critica(c, r, x, momento, mrd_fla):
 
 def costura_transversal(c, r, at_metro, fys, densidade):
     """Limite conservador na seção d-d (duas superfícies). Resultados em N/mm = kN/m."""
+    if c.estacoes_reais:
+        raise ValueError("Costura numérica não abrange passo variável. Verifique a distribuição local e as superfícies aplicáveis externamente.")
     if c.paralelo or min(c.largura_esq,c.largura_dir) <= 0:
         raise ValueError("A verificação d-d implementada exige viga interna com nervuras transversais.")
     if not 2000 <= densidade <= 2800 or at_metro < 0 or fys <= 0:
         raise ValueError("Confira a massa específica do concreto e os dados da armadura.")
     tc = r["tc"]
-    larguras = [min(c.le_positivo/8,v) for v in (c.largura_esq,c.largura_dir)]
+    larguras = [min(c.base_largura/8,v) for v in (c.largura_esq,c.largura_dir)]
     assimetria = 2*max(larguras)/sum(larguras)
     fluxo = []
     for n, dist in [(r["ne"],c.x_max-c.nulo_esq),(r["nd"],c.fim_positivo-c.x_max)]:
