@@ -135,6 +135,14 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
         entradas.insert(2,["Perfil soldado",f"d = {num(p.d,1)} mm · tw = {num(p.tw)} mm · mesas b × t superior {num(p.bf,1)} × {num(p.tf)} mm e inferior {num(p.bi,1)} × {num(p.ti)} mm"])
         entradas.insert(3,["Centroide e módulos",f"yCG = {num(p.yc)} mm desde a base · Iy = {num(p.iy_chapas/1e4,1)} cm⁴ · Wx,inf = {num(p.inercia/p.yc/1000)} cm³ · Wx,sup = {num(p.inercia/(p.d-p.yc)/1000)} cm³"])
     blocos.append(("tbl",(["Entrada","Valor adotado"],entradas,[.28,.72])))
+    conversao = meta.get("conversao_cargas_area") or {}
+    if conversao.get("linhas"):
+        blocos.extend([("h","Conversão de cargas por área"),
+                       ("p",f"Faixa tributária = {num(conversao['esquerda_m'],3)} + {num(conversao['direita_m'],3)} = "
+                            f"{num(conversao['largura_m'],3)} m. Valores auxiliares, não combinados nem usados como esforços na verificação."),
+                       ("tbl",(["Fase","Carregamento","q (kN/m²)","q linear (kN/m)"],
+                               [(x["fase"],x["classe"],num(x["area_kNm2"],4),num(x["linear_kNm"],4))
+                                for x in conversao["linhas"]],[.24,.26,.22,.28]))])
     if meta.get("modo_fechamento"):
         blocos.extend([("h","Escopo das verificações"),("p",meta["modo_fechamento"])])
         if c.exige_completa:

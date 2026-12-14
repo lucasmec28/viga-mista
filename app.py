@@ -6,6 +6,7 @@ from dataclasses import asdict
 import streamlit as st
 
 from fases import propriedades
+from cargas_area import ACAO_AREA, faixa_mm, preparar_cargas
 from interface_fases import BIAP, FIXA, apoio, concretagem, entrada, momento, resultados_apoio
 from arquivos import VERSAO, FORMATO, Formulario, ImportacaoInvalida, ler_caso
 from rastreio import assinatura, origem_json, assinatura_flecha, confirmacao_valida
@@ -67,6 +68,7 @@ def exibir(form):
     referencias_importadas = rastreio.pop("referencias_fechamento", {})
     if not isinstance(referencias_importadas,dict):
         referencias_importadas = {}
+    cargas_importadas = rastreio.pop("cargas_area_entradas", None)
     confirmacoes = {}
     verificacoes_externas = []
     t1,t2,t3,t4 = st.tabs(["Viga e laje", "Conectores", "Esforços e fases", "Resultados e Robot"])
@@ -119,6 +121,7 @@ def exibir(form):
             fy = campo("fy do perfil (MPa)",345,1)
             st.caption("Para cada lado, considere a viga vizinha e a borda livre quando ambas existirem. A largura efetiva inclui também o limite L/8.")
             larguras = []
+            faixas = []
             bordas = []
             for lado in ("esquerdo","direito"):
                 criterio = form.selectbox(f"Lado {lado}",["Viga vizinha","Borda livre","Viga vizinha e borda","Sem laje"],key="lado"+lado)
@@ -134,6 +137,7 @@ def exibir(form):
                 if criterio == "Sem laje" or borda < vizinha:
                     bordas.append(lado)
                 larguras.append(0 if criterio == "Sem laje" else min(limites))
+                faixas.append(faixa_mm(vizinha,borda,criterio == "Sem laje"))
             if fixa:
                 st.caption("A largura efetiva final usa a distância entre os zeros informados em Esforços e fases. O resultado aparece em Resultados e Robot.")
             else:
@@ -476,6 +480,36 @@ def exibir(form):
                         faltas.append("ELS • informar a flecha relativa do modelo por fases.")
                     st.caption("Informe o deslocamento relativo à corda dos apoios, incluindo os incrementos por fase.")
                 delta_lim = campo("Limite aplicável à flecha verificada (mm)",vao/350,0.01)
+    entradas_area, conversao_area = None, None
+    with t3, st.expander("Cargas por área → cargas lineares", expanded=False):
+        st.caption("Para carga uniforme na laje transferida a esta viga. Usa meia distância à viga vizinha, limitada pela borda quando houver. Lado sem laje contribui com zero. Não usa a largura efetiva nem o limite L/8.")
+        st.caption("Informe as parcelas já aplicáveis a cada fase, sem duplicar peso próprio. O sinal é preservado. A conversão não majora nem combina cargas e não altera os esforços do Robot.")
+        try:
+            preparar_cargas(cargas_importadas if cargas_importadas is not None else {},faixas)
+        except ValueError:
+            st.warning("O JSON contém cargas por área inválidas. Informe os valores novamente.")
+            cargas_importadas = None
+        opcional = st.checkbox("Inserir cargas por área (kN/m²)",value=cargas_importadas is not None,
+                               key=f"cargas_area/ativa/{form.revisao}")
+        esquerda, direita = [x/1000 for x in faixas]
+        st.write(f"Faixa tributária: **{numero(esquerda,3)} + {numero(direita,3)} = {numero(esquerda+direita,3)} m**.")
+        if opcional:
+            if esquerda+direita == 0:
+                st.warning("Sem faixa tributária de laje. Não use a conversão se a carga chega à viga por outro caminho.")
+            entradas_area = {}
+            colunas = st.columns(2)
+            for i,(chave,fase,classe) in enumerate(ACAO_AREA):
+                with colunas[i//2]:
+                    valor = (cargas_importadas or {}).get(chave)
+                    entradas_area[chave] = st.number_input(f"{fase} • {classe} (kN/m²)",
+                        value=None if valor is None else float(valor),
+                        min_value=-1e9,max_value=1e9,format="%.4f",key=f"cargas_area/{form.revisao}/{chave}")
+            conversao_area = preparar_cargas(entradas_area,faixas)
+            if conversao_area["linhas"]:
+                st.dataframe([{"Fase":x["fase"],"Carregamento":x["classe"],
+                               "Carga por área (kN/m²)":numero(x["area_kNm2"],4),
+                               "Carga linear (kN/m)":numero(x["linear_kNm"],4)}
+                              for x in conversao_area["linhas"]],hide_index=True,width="stretch")
     # O JSON moderno registra todos os campos ativos, incluindo as unidades originais.
     validar_importacao(form)
     st.session_state["ultimo_formulario"] = form.valores.copy()
@@ -543,6 +577,9 @@ def exibir(form):
                "regioes_positivas_elu":lote_elu.strip(),
                "estacoes_informadas":estacoes_texto.strip(),
                "secoes_criticas_lote_csv":lote_criticas.strip()}
+    if entradas_area is not None:
+        caso_json["cargas_area_entradas"] = entradas_area
+        caso_json["conversao_cargas_area"] = conversao_area
     arquivo_base=re.sub(r"[^\w.-]+","_",obra).strip("_.")[:70] or "viga_mista"
 
     def baixar_json(dados):

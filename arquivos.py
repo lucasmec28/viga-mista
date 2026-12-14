@@ -5,7 +5,7 @@ from math import isfinite
 from fechamento import ESTUDO, MODO
 from catalogos import BITOLAS, DECKS, MODOS_BF, PINOS
 
-VERSAO = "0.8.0"
+VERSAO = "0.8.1"
 FORMATO = "lro.viga-mista/1"
 LIMITE = 8_000_000
 

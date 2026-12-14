@@ -2,7 +2,7 @@
 import hashlib
 import json
 
-META_IMPORTACAO = ("rastreabilidade_R27", "diagramas_flecha_ELS", "confirmacoes_els",
+META_IMPORTACAO = ("cargas_area_entradas", "rastreabilidade_R27", "diagramas_flecha_ELS", "confirmacoes_els",
                    "referencia_modelo", "diagramas_ativos_els", "regioes_positivas_elu", "cobertura_interacao_elu", "estacoes_informadas", "referencias_fechamento", "secoes_criticas_lote_csv", "cobertura_secoes_criticas_lote")
 
 def origem_json(bytes_json):
