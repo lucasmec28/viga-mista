@@ -114,6 +114,14 @@ class Fases(unittest.TestCase):
             a.run()
             self.assertFalse(a.exception)
             self.assertTrue(any("REPROVADO" in m.value for m in a.error))
+            # O trecho simples de obra tem 4 m entre contenções, distinto do
+            # vão final. A carga uniforme exige 4 × 55 / 4 = 55 kN.
+            self.assertTrue(any("55 kN" in erro and "50 kN" in erro
+                                for erro in mc.call_args.args[3]["pendente"]))
+            valor("number_input","obra/vsd",55.)
+            a.run()
+            self.assertFalse(a.exception)
+            self.assertTrue(any("REPROVADO" in m.value for m in a.error))
             args=mc.call_args.args
             c,r,checks,meta,pend,figs,niv=args
             self.assertEqual(meta["pendente"],[])

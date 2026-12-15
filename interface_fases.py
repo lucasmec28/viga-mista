@@ -2,6 +2,7 @@
 import streamlit as st
 
 from calculo import cortante_aco
+from equilibrio import conferir_cortante_obra
 from fases import (CENTRAL, CENTRO, CONTINUA, CRITICO, DIST_MCR, DIST_SIMPL, EXTERNO, GERAL,
                    METODOS, TOPO, TRACIONADA, UNIFORME, cdist_l1, limite_fla, limites_locais, negativo_misto, resistencia_aco)
 
@@ -74,7 +75,9 @@ def trecho_aco(form, p, nome, fy, titulo, chave, unid, conv, msd, mesa):
                         "coeficientes. Consulte a NBR 8800, 5.4.2.3 e o NCCI SN003b, equação 2 e Tabela 3.2.")
             else:
                 opt["cb"],opt["c2"] = (1.127,.454) if padrao==UNIFORME else (1.348,.630)
-                st.caption("SN003b, tabela 3.2 · trecho simplesmente apoiado, carga para baixo e momento positivo.")
+                st.caption("SN003b, Tabela 3.2 · selecione este diagrama somente se o trecho de comprimento Lb "
+                           "for simplesmente apoiado, com momentos nulos nos dois extremos e a carga indicada "
+                           "para baixo. Se Lb for apenas parte do vão com outro diagrama, informe C1 e C2 da análise.")
             opt["zg"] = entrada(form,"Altura da linha de carga acima do centro de cisalhamento (mm) • "+titulo,chave+"/zg")
             if p:
                 face = f"{p.d/2:g}".replace(".", ",")
@@ -165,6 +168,18 @@ def concretagem(form,p,nome,fy,unid,conv):
     if v is None or p is None:
         faltas.append("Construção • informar o cortante do modelo de execução.")
     else:
+        for trecho in detalhes:
+            equilibrio = conferir_cortante_obra(trecho, v, conv)
+            if equilibrio is None:
+                continue
+            trecho["equilibrio_obra"] = equilibrio
+            if equilibrio["bloqueia"]:
+                mensagem = trecho["titulo"]+" • "+equilibrio["mensagem"]
+                faltas.append(mensagem)
+                st.warning(mensagem)
+            else:
+                st.caption(f"{trecho['titulo']} • |V| máximo do diagrama simples entre contenções "
+                           f"({equilibrio['formula']}) = {_numero(equilibrio['v_min_kN'])} kN.")
         try:
             checks.append(("Construção • cortante do aço",v,cortante_aco(p,fy),"kN","5.4.3"))
         except ValueError as erro:
@@ -321,7 +336,8 @@ def apoio(form,p,nome,fy,lado,unid,conv,faltas=None):
         uniforme = form.checkbox("Confirmo a carga uniforme em todo o tramo contínuo • "+lado,
             key=chave+"/fonte_cdist", help="Use análise elástica com carga uniforme, sem forças ou binários "
             "intermediários. M0 é o momento máximo do tramo biapoiado sob a mesma carga. Ψ é a razão entre "
-            "o maior momento negativo em módulo e M0. Consulte a NBR 8800, L.2.5.5, L.2.5.7 e Tabela L.1.")
+            "o maior momento negativo em módulo e M0. O maior |V| do diagrama é (4 M0 + |Me − Md|) / L, "
+            "com os momentos de apoio em módulo e L em metros. Consulte a NBR 8800, L.2.5.5, L.2.5.7 e Tabela L.1.")
         coef = form.number_input("Cdist do diagrama • "+lado+" (comparação opcional)", min_value=.01, value=None,
             key=chave+"/cdist", format="%.3f", placeholder="Calculado pelos momentos",
             help="O valor digitado ou lido de um arquivo anterior serve apenas para comparação. A resistência usa o valor da Tabela L.1.")

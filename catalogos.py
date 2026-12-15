@@ -1,7 +1,7 @@
 """Dados geométricos em mm. L comercial do pino e altura instalada são campos distintos."""
 from dataclasses import dataclass
 
-from calculo import Perfil
+from calculo import Perfil, largura_meia_altura
 
 MBP = "https://api.aecweb.com.br/cls/catalogos/20206/34402/Folder-Steel-Deck-V3.pdf"
 METFORM = "https://metform.com.br/"
@@ -49,7 +49,7 @@ MODOS_BF = ("Automático pelo modelo", "Calcular pelas cotas do trapézio", "Inf
 
 def largura_trapezio(fundo, topo):
     """Largura de cálculo limitada pela abertura livre superior e largura real em hF/2."""
-    meia_altura = (fundo + topo) / 2
+    meia_altura = largura_meia_altura(fundo, topo)
     return min(meia_altura, topo), meia_altura
 
 

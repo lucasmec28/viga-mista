@@ -6,7 +6,7 @@ from ajudas import ajuda_campo
 from fechamento import ESTUDO, MODO
 from catalogos import BITOLAS, DECKS, MODOS_BF, PINOS
 
-VERSAO = "0.8.5"
+VERSAO = "0.8.6"
 FORMATO = "lro.viga-mista/1"
 LIMITE = 8_000_000
 VINCULO = "Vínculos da viga na fase final"
@@ -91,7 +91,7 @@ def ler_caso(conteudo):
             campos.setdefault("posição_pino","Informar eₘₕ medido")
         if campos.get("Conferir flecha relativa obtida no Robot"):
             campos.setdefault("método_flecha","Informar flecha relativa do Robot")
-    if dados.get("versão") != VERSAO and "Vínculos da viga na fase final" not in campos:
+    if dados.get("versão") not in ("0.8.5", VERSAO) and "Vínculos da viga na fase final" not in campos:
         campos["Vínculos da viga na fase final"] = "Biapoiada"
         avisos.append("Este caso anterior usa vínculos biapoiados. Para uma principal engastada, selecione o vínculo e informe o diagrama do tramo.")
         if campos.get("Conferir esforços da fase de concretagem com resistências do perfil isolado"):
@@ -107,10 +107,10 @@ def ler_caso(conteudo):
                     campos[pref+"/mrd/"+unidade] = campos.pop(res)
             if "Construção • máximo |VSd| (kN)" in campos:
                 campos["obra/vsd"] = campos.pop("Construção • máximo |VSd| (kN)")
-    if dados.get("versão") != VERSAO and MODO not in campos:
+    if dados.get("versão") not in ("0.8.5", VERSAO) and MODO not in campos:
         campos[MODO]=ESTUDO
         avisos.append("Caso anterior aberto em Estudo para manter as hipóteses de interação. Selecione Fechamento para exigir interação completa e registrar as verificações complementares.")
-    if dados.get("versão") != VERSAO:
+    if dados.get("versão") not in ("0.8.5", VERSAO):
         campos.setdefault("perfil/especificacao","")
         if campos.get("Conferir flecha relativa obtida no Robot"):
             campos.setdefault("flecha/parcela","Total")
@@ -125,7 +125,7 @@ def ler_caso(conteudo):
             campos["borda/diam_laco"] = campos["borda/aba_laco"] = None
             texto = f" A cota vertical anterior era {anterior} mm." if anterior is not None else ""
             avisos.append("Laço de borda • informe o diâmetro da barra e a distância do topo do stud até a face superior da barra."+texto)
-    if dados.get("versão") not in ("0.8.2", "0.8.3", "0.8.4", VERSAO):
+    if dados.get("versão") not in ("0.8.2", "0.8.3", "0.8.4", "0.8.5", VERSAO):
         if campos.get("Nervuras em relação à viga") == "Paralelas":
             campos.setdefault("solda/calcular",False)
         if campos.get("Conferir flecha relativa obtida no Robot") and "Limite aplicável à flecha verificada (mm)" in campos:

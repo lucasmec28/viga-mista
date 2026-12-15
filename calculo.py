@@ -11,6 +11,19 @@ E = 200_000.0
 GA, GC, GCS = 1.10, 1.40, 1.25  # ELU normal
 
 
+class ValorCalculado(float):
+    """Conserva a fração original entre etapas sem mudar o formato numérico do JSON."""
+    def __new__(cls, fracao):
+        valor = super().__new__(cls, fracao)
+        valor.fracao = fracao
+        return valor
+
+
+def racional(valor):
+    """Usa o decimal informado ou o resultado exato antes da conversão para a tela."""
+    return valor.fracao if isinstance(valor, ValorCalculado) else Fraction(str(valor))
+
+
 @dataclass(frozen=True)
 class Perfil:
     d: float
@@ -45,8 +58,14 @@ class Perfil:
         return propriedades_chapas(self.d, self.bi, self.bf, self.ti, self.tf, self.tw)[1]
 
     @property
+    def razao_mesas(self):
+        if self.bi == self.bf and self.ti == self.tf:
+            return 1
+        return racional(self.bi)*racional(self.ti) / (racional(self.bf)*racional(self.tf))
+
+    @property
     def rho(self):
-        return 0.5 * (self.bi * self.ti / (self.bf * self.tf) - 1)
+        return float((self.razao_mesas - 1)/2)
 
     @classmethod
     def soldado(cls, d, bi, bs, ti, ts, tw):
@@ -226,6 +245,11 @@ def fora_da_malha(posicoes, primeira, passo):
     return any(abs((x-primeira)/passo-round((x-primeira)/passo))*passo > .1 for x in posicoes)
 
 
+def largura_meia_altura(fundo, topo):
+    """Trapézio de paredes retas, a partir das duas cotas de projeto."""
+    return ValorCalculado((racional(fundo) + racional(topo))/2)
+
+
 def geometria_nervura(c, passo_minimo=None):
     """Trapézio simétrico. Com paredes retas a menor folga do fuste ocorre num dos extremos."""
     fundo, topo, largura = c.fundo_livre, c.topo_livre, c.largura_mh_real
@@ -241,7 +265,7 @@ def geometria_nervura(c, passo_minimo=None):
                 any(v is not None and v >= passo for v in (c.bf_nervura, fundo, topo, largura))):
             raise ValueError(f"As aberturas da nervura devem ser menores que o passo entre duas nervuras ({passo:g} mm). Confira o corte e a modulação da fôrma.")
     if fundo is not None and topo is not None:
-        media = (fundo + topo) / 2
+        media = largura_meia_altura(fundo, topo)
         if largura is not None and abs(largura - media) > 1e-7:
             raise ValueError("Em um trapézio de paredes retas, a largura em hF/2 deve ser a média do fundo e do topo. Use a largura de referência ou reveja o corte.")
         largura = media
@@ -250,13 +274,13 @@ def geometria_nervura(c, passo_minimo=None):
     if not c.paralelo and fundo is not None and topo is not None and c.bf_nervura > largura + 1e-7:
         raise ValueError("A largura bF supera a abertura em hF/2 no corte adotado. Confira a geometria da nervura em Viga e laje.")
     if not c.paralelo and largura is not None:
-        limite = (largura - c.diametro) / 2
+        limite = (racional(largura) - racional(c.diametro))/2
         if limite < 0:
             raise ValueError("A abertura na meia altura é menor que o diâmetro do fuste.")
         if c.emh + (desvio or 0) > limite + 1e-9:
             raise ValueError("A menor folga eₘₕ é incompatível com o fuste e a abertura em hF/2. Confira o corte e os dois sentidos de cisalhamento.")
         if desvio is None:
-            desvio = max(0., limite - c.emh)
+            desvio = float(max(0, limite - racional(c.emh)))
     folgas = {}
     if desvio is not None:
         for face, abertura in (("fundo", fundo), ("topo", topo)):
@@ -271,7 +295,7 @@ def verifica(c):
     validar_fy_perfil(c.fy)
     p = c.perfil
     p.validar()
-    if p.bi*p.ti > 3*p.bf*p.tf:
+    if p.razao_mesas > 3:
         raise ValueError("Área da mesa inferior maior que três vezes a área da mesa superior. Fora do domínio de L.2.3.1.1.2 para esta verificação.")
     positivos = [c.vao, c.fy, c.ec, c.hf, c.altura_laje, c.bf_nervura, c.diametro,
                  c.fu_pino, c.altura_pino, c.comprimento_comercial, c.cob_req, c.passo, c.primeira]
@@ -306,30 +330,6 @@ def verifica(c):
         raise ValueError("Alma fora do domínio plástico de L.2.3.1.1. Verifique pelo método elástico aplicável.")
     if c.paralelo and c.bf_nervura/c.hf < 1.5 and c.pinos_linha != 1:
         raise ValueError("L.4.2.1.2 não fornece Rg para esse grupo em nervura paralela estreita.")
-    if c.paralelo:
-        rg = 1 if c.bf_nervura/c.hf >= 1.5 else 0.85
-        rp = 0.75
-    else:
-        rg = (1, 0.85, 0.70)[c.pinos_linha-1]
-        rp = 0.75 if c.emh >= 50 else 0.60
-    area_pino = pi*c.diametro**2/4
-    qc = 0.5*area_pino*sqrt(c.fck*c.ec)/GCS
-    qs = rg*rp*area_pino*c.fu_pino/GCS
-    q = min(qc, qs)
-    # L.4.2.1.3. A força resistente que mobiliza o laço e a costura
-    # pode ser maior no sentido oposto ao usado na interação.
-    emh_max = None
-    largura_real = getattr(c, "largura_mh_real", None)
-    desvio = getattr(c, "desvio_stud", None)
-    if c.fundo_livre is not None and c.topo_livre is not None:
-        largura_real = (c.fundo_livre + c.topo_livre)/2
-    if not c.paralelo and largura_real is not None:
-        livre = largura_real - c.diametro
-        emh_max = livre-c.emh if desvio is None else livre/2 + abs(desvio)
-    # Sem a largura real, o maior Rp possível envolve ambos os sentidos.
-    rp_max = 0.75 if emh_max is None or emh_max >= 50 else 0.60
-    qs_max = rg*rp_max*area_pino*c.fu_pino/GCS
-    q_max = min(qc, qs_max)
     posicoes = list(c.estacoes_reais or estacoes_automaticas(c.vao,c.primeira,c.passo))
     if (not posicoes or len(posicoes)>5000 or not all(0 < x < c.vao for x in posicoes)
             or any(b-a<1e-7 for a,b in zip(posicoes,posicoes[1:]))):
@@ -338,6 +338,38 @@ def verifica(c):
     passo_min = min(intervalos, default=None)
     passo_max = max(intervalos, default=None)
     desvio_nervura, folgas_nervura = geometria_nervura(c, passo_min if c.eixos_projeto else None)
+    # L.4.2.1.3. Comparar ambas as folgas antes da conversão para a tela.
+    # A força que mobiliza o laço e a costura pode ser maior no outro sentido.
+    emh_min = racional(c.emh)
+    emh_max = None
+    largura_real = c.largura_mh_real
+    if c.fundo_livre is not None and c.topo_livre is not None:
+        largura_real = largura_meia_altura(c.fundo_livre, c.topo_livre)
+    if not c.paralelo and largura_real is not None:
+        livre = racional(largura_real) - racional(c.diametro)
+        if c.desvio_stud is None:
+            emh_max = livre - emh_min
+        else:
+            # Com desvio conhecido, as duas folgas derivam das cotas originais.
+            desvio = racional(c.desvio_stud)
+            emh_max = livre/2 + desvio
+            emh_min = livre/2 - desvio
+    if c.paralelo:
+        rg = 1 if c.bf_nervura/c.hf >= 1.5 else 0.85
+        rp = 0.75
+    else:
+        rg = (1, 0.85, 0.70)[c.pinos_linha-1]
+        rp = 0.75 if emh_min >= 50 else 0.60
+    area_pino = pi*c.diametro**2/4
+    qc = 0.5*area_pino*sqrt(c.fck*c.ec)/GCS
+    qs = rg*rp*area_pino*c.fu_pino/GCS
+    q = min(qc, qs)
+    # Sem a largura real, o maior Rp possível envolve ambos os sentidos.
+    rp_max = 0.75 if emh_max is None or emh_max >= 50 else 0.60
+    if emh_max is not None:
+        emh_max = float(emh_max)
+    qs_max = rg*rp_max*area_pino*c.fu_pino/GCS
+    q_max = min(qc, qs_max)
     # Hipótese do modelo uniforme, não limite normativo para o recuo do apoio.
     # A mesma lista de posições deve dar o mesmo resultado, qualquer que seja a origem.
     recuos = (posicoes[0], c.vao-posicoes[-1])
@@ -402,7 +434,7 @@ def verifica(c):
             checks.append(("Ocupação no topo da nervura", ocupacao, c.topo_livre,
                            "mm", "Geometria da nervura"))
             if c.fundo_livre is not None:
-                limite_bf = min(c.topo_livre, (c.fundo_livre+c.topo_livre)/2)
+                limite_bf = min(c.topo_livre, largura_real)
                 checks.append(("Compatibilidade de bF com o trapézio", c.bf_nervura, limite_bf,
                                "mm", "Geometria da nervura / L.2.6"))
         if c.largura_mh_real is not None and (c.fundo_livre is None or c.topo_livre is None):
@@ -431,9 +463,9 @@ def verifica(c):
 
 def quantidade_secao(n, momento, maximo, mrd_fla):
     """L.4.3.1. Teto exato dos valores decimais, sem tolerância sobre a demanda."""
-    if momento <= mrd_fla:
+    mi, msd, ma = map(racional, (momento, maximo, mrd_fla))
+    if mi <= ma:
         return 0
-    mi, msd, ma = (Fraction(str(v)) for v in (momento, maximo, mrd_fla))
     return ceil(n * (mi - ma) / (msd - ma))
 
 
@@ -506,8 +538,9 @@ def costura_transversal(c, r, at_metro, fys, densidade, lote=()):
 
 def folgas_pino(largura_meia_altura, diametro, deslocamento=0):
     """Folgas do fuste às paredes na metade da altura, eixo positivo à direita."""
-    centrada = (largura_meia_altura-diametro)/2
-    return centrada+deslocamento, centrada-deslocamento
+    centrada = (racional(largura_meia_altura)-racional(diametro))/2
+    desvio = racional(deslocamento)
+    return ValorCalculado(centrada+desvio), ValorCalculado(centrada-desvio)
 
 
 def flecha_por_momentos(vao, inercias, momentos):

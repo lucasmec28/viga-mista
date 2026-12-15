@@ -1,7 +1,7 @@
 """Resistência do perfil isolado e da seção fissurada. Comprimentos em mm, momentos em kN·m."""
 from math import ceil, isfinite, pi, sqrt
 
-from calculo import E, GA, tensao_bloco_concreto, validar_fy_perfil
+from calculo import E, GA, ValorCalculado, racional, tensao_bloco_concreto, validar_fy_perfil
 from propriedades_gerdau import TORSOES
 
 G = 77_000.0
@@ -24,13 +24,22 @@ def positivo(valor, nome):
     return valor
 
 
+def _zx_simetrico(p, nome):
+    """Zx em mm³ pelas cotas das chapas ou pelo valor tabelado em cm³."""
+    if nome in TORSOES:
+        return racional(TORSOES[nome][0])*1000
+    d, b, t, tw = map(racional, (p.d, p.bf, p.tf, p.tw))
+    return b*t*(d-t) + tw*(d/2-t)**2
+
+
 def propriedades(p, nome):
     if p.bf != p.bi or p.tf != p.ti:
         raise ValueError("O cálculo automático exige mesas iguais. Para mesas desiguais, selecione o MRd verificado no projeto.")
+    zx = float(_zx_simetrico(p, nome))
     if nome in TORSOES:
-        zx, iy, it, cw = TORSOES[nome]
-        return zx*1000, iy*1e4, it*1e4, cw*1e6
-    return (p.bf*p.tf*(p.d-p.tf) + p.tw*p.hw**2/4, p.iy_chapas,
+        _, iy, it, cw = TORSOES[nome]
+        return zx, iy*1e4, it*1e4, cw*1e6
+    return (zx, p.iy_chapas,
             (2*p.bf*p.tf**3+p.hw*p.tw**3)/3, p.bf**3*p.tf*(p.d-p.tf)**2/24)
 
 
@@ -93,7 +102,11 @@ def limite_fla(p, nome, fy):
     p.validar()
     validar_fy_perfil(fy)
     if p.bf == p.bi and p.tf == p.ti:
-        zx = propriedades(p, nome)[0]
+        # Na distribuição de L.4.3.1, mesmo um resíduo em Ma,Rd pode mudar o teto.
+        zx = _zx_simetrico(p, nome)
+        wmin = 2*racional(p.inercia)/racional(p.d)
+        ma = min(zx, 3*wmin/2)*racional(fy)/(racional(GA)*1_000_000)
+        return ValorCalculado(ma)
     else:
         # Perfil soldado. Integral de |y - ypl| dA pela divisão da área em duas metades.
         falta = p.area/2

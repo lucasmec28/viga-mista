@@ -10,6 +10,16 @@ MODELO = "combinacao;zero_esq_mm;pico_mm;zero_dir_mm;msd_kNm\n"
 TOL = 1e-7
 REFERENCIA = "L.2.3.1.1.2"
 
+def normalizar_lote(texto):
+    """Mesmo CSV na leitura, nas assinaturas e na exportação, inclusive colagens do Excel."""
+    inicio, fim = 0, len(texto)
+    while inicio < fim and (texto[inicio].isspace() or texto[inicio] == "\ufeff"):
+        inicio += 1
+    while fim > inicio and (texto[fim-1].isspace() or texto[fim-1] == "\ufeff"):
+        fim -= 1
+    return texto[inicio:fim]
+
+
 def linhas_csv(conteudo):
     """Aceita CR, LF e CRLF com a mesma validação nos lotes ELU e no ELS."""
     leitor = csv.reader(StringIO(conteudo.lstrip("\ufeff"), newline=""), delimiter=";", strict=True)
@@ -34,7 +44,7 @@ def ler_regioes(conteudo, vao):
     """Uma linha por região positiva e combinação; origens em um único tramo."""
     if len(conteudo.encode("utf-8")) > 300_000:
         raise ValueError("A tabela ELU excede 300 kB.")
-    leitor = linhas_csv(conteudo)
+    leitor = linhas_csv(normalizar_lote(conteudo))
     if next(leitor, (0, []))[1] != MODELO.strip().split(";"):
         raise ValueError("Use as cinco colunas do modelo ELU, separadas por ponto e vírgula.")
     regioes = []
@@ -111,7 +121,7 @@ def criticas_lote(caso, regioes, conteudo, mra):
     from calculo import verifica, secao_critica
     if len(conteudo.encode("utf-8"))>300_000 or not mra or not isfinite(mra) or mra<=0:
         raise ValueError("Informe Ma,Rd para FLA e uma tabela de seções até 300 kB.")
-    leitor = linhas_csv(conteudo)
+    leitor = linhas_csv(normalizar_lote(conteudo))
     if next(leitor, (0, []))[1]!=MODELO_CRITICAS.strip().split(";"):
         raise ValueError("Use o cabeçalho de seções críticas do lote.")
     mapa={(comb,p):(e,d,m) for comb,e,p,d,m in regioes}
