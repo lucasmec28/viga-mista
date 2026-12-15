@@ -8,7 +8,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Pt, RGBColor
 
-from calculo import E, GA, GC, GCS, envoltoria_costura
+from calculo import E, GA, GC, GCS, envoltoria_costura, quantidade_secao
 
 OPERACOES = {ast.Add: add, ast.Sub: sub, ast.Mult: mul, ast.Div: truediv, ast.Pow: pow}
 FUNCOES = {"min": min, "max": max, "sqrt": sqrt, "ceil": ceil}
@@ -24,7 +24,7 @@ def utilizacao(linha):
 def criterios_elu_viga(checks):
     """Conjunto único de esforços para a tela, o resumo e a última equação."""
     return [item for item in checks if item[0] in ("Momento positivo", "Cortante vertical")
-            or item[0].startswith(("Momento negativo • apoio", "Momento positivo • "))]
+            or item[0].startswith(("Momento negativo • apoio", "Momento negativo • trecho", "Momento positivo • "))]
 
 
 def criterio_governante_viga(checks):
@@ -169,10 +169,10 @@ def desenvolvimento(c,r,checks,meta):
            R_g=r["rg"],R_p=r["rp"],c_p=1. if c.escorada else .85,k_v=5.34)
     def sec(t): blocos.append(("sub",t))
     def nota(t): blocos.append(("p",t))
-    def eq(nome,expr,unidade=""):
+    def eq(nome,expr,unidade="", *, resultado_exato=None):
         arv=ast.parse(expr,mode="eval").body
         usados={a.id:v[a.id] for a in ast.walk(arv) if isinstance(a,ast.Name) and a.id in v}
-        resultado=avaliar(arv,usados)
+        resultado=avaliar(arv,usados) if resultado_exato is None else resultado_exato
         blocos.append(("eq",Formula(nome,arv,usados,resultado,unidade)))
         v[nome]=resultado
         return resultado
@@ -411,7 +411,9 @@ def desenvolvimento(c,r,checks,meta):
             nota(f"Seção em x = {numero(x)} mm. Contagem a partir do ponto de momento nulo {'esquerdo' if lado=='E' else 'direito'}, até a seção crítica.")
             if m<=v["M_FLA"]:
                 nota("O momento da seção é inferior ou igual à resistência do aço para FLA. O critério de distribuição nessa seção resulta em zero pinos exigidos.")
-            eq("n_p",f"ceil(n_{lado}*(M_i-M_FLA)/(M_Sd-M_FLA))" if m>v["M_FLA"] else "0","pinos")
+            exato = quantidade_secao(v[f"n_{lado}"], m, c.msd, v["M_FLA"])
+            eq("n_p",f"ceil(n_{lado}*(M_i-M_FLA)/(M_Sd-M_FLA))" if m>v["M_FLA"] else "0","pinos",
+               resultado_exato=exato)
             v["N_i"]=sum(c.nulo_esq+1e-7<pos<x-1e-7 if lado=="E" else x+1e-7<pos<c.fim_positivo-1e-7 for pos in r["posicoes"])
             eq("n_disp","g*N_i","pinos")
     if meta.get("momentos_ELS_kNm"):
@@ -495,7 +497,18 @@ def desenvolvimento(c,r,checks,meta):
     sec("Verificações individuais")
     nota("Cada critério é apresentado com seu limite de aceitação e a comparação numérica do caso. Os esforços de construção, a resistência à flexão do aço na montagem e a flecha relativa são dados da análise do projeto quando essas opções são usadas.")
     v.update(L_com=c.comprimento_comercial,s_t=c.afast_transv,c_req=c.cob_req)
-    if r.get("folgas_nervura"):
+    if c.paralelo:
+        v["e_grupo"] = c.desvio_stud or 0.
+        if c.desvio_stud is None:
+            nota("Verificação geométrica preliminar com o grupo centrado. Conferir no detalhe o desvio real e as folgas de soldagem.")
+        else:
+            nota("O desvio transversal é medido do centro do grupo ao eixo da nervura. Para o encaixe, soma-se o dobro desse desvio à largura ocupada pelos fustes.")
+        eq("b_ocup","(g-1)*s_t+d_s+2*e_grupo","mm")
+        for face, abertura in (("fundo",c.fundo_livre),("topo",c.topo_livre),("meia",c.largura_mh_real)):
+            if abertura is not None:
+                v["b_"+face] = abertura
+                eq("folga_"+face, "(b_"+face+"-b_ocup)/2", "mm")
+    elif r.get("folgas_nervura"):
         v["e_long"] = r["desvio_nervura"]
         nota("O desvio longitudinal do fuste é a distância do eixo do pino ao centro da nervura. O diâmetro mais duas vezes esse desvio deve caber em cada abertura conhecida.")
         if c.desvio_stud is None and c.largura_mh_real is not None:
@@ -521,8 +534,10 @@ def desenvolvimento(c,r,checks,meta):
         "Altura instalada × comprimento comercial":("h_s","L_com"),"Espaçamento longitudinal mínimo":("4*d_s","s_calc_min"),
         "Espaçamento longitudinal máximo":("s_calc_max",max_passo),"Espaçamento transversal mínimo":("4*d_s","s_t"),
         "Ocupação transversal pelos fustes":("(g-1)*s_t+d_s","b_f"),"Diâmetro × espessura da mesa":("d_s","2.5*t_f"),
-        "Ocupação no fundo da nervura":("(g-1)*s_t+d_s","b_fundo"),
-        "Ocupação no topo da nervura":("(g-1)*s_t+d_s","b_topo"),
+        "Ocupação no fundo da nervura":("(g-1)*s_t+d_s+2*e_grupo","b_fundo"),
+        "Ocupação no topo da nervura":("(g-1)*s_t+d_s+2*e_grupo","b_topo"),
+        "Ocupação em hF/2 da nervura":("(g-1)*s_t+d_s+2*e_grupo","b_meia"),
+        "Compatibilidade de bF com o trapézio":("b_F","min(b_topo,(b_fundo+b_topo)/2)"),
         "Fuste na nervura • fundo":("d_s+2*e_long","b_fundo"),
         "Fuste na nervura • topo":("d_s+2*e_long","b_topo"),
         "Fixações da fôrma contra arrancamento":("s_fix","450"),
@@ -538,7 +553,7 @@ def desenvolvimento(c,r,checks,meta):
         blocos.append(("criterio",(titulo,ref,ast.parse(a,mode="eval").body,ast.parse(b,mode="eval").body,vals,s,d,un)))
     sec("Utilização da viga em flexão e cisalhamento")
     usos=[]
-    grupos={"lote":0,"apoio":0}
+    grupos={"lote":0,"apoio":0,"trecho":0}
     for rot,sol,res,_,_ in criterios_elu_viga(checks):
         if rot == "Momento positivo":
             nome,solic,resist="U_M","M_Sd","M_Rd"
@@ -546,6 +561,8 @@ def desenvolvimento(c,r,checks,meta):
             nome,solic,resist="U_V","V_Sd","V_Rd"
         else:
             grupo = "lote" if rot.startswith("Momento positivo • ") else "apoio"
+            if rot.startswith("Momento negativo • trecho"):
+                grupo = "trecho"
             grupos[grupo] += 1
             tag = grupo+str(grupos[grupo])
             nome,solic,resist="U_"+tag,"M_Sd_"+tag,"M_Rd_"+tag

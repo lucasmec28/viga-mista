@@ -98,6 +98,14 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
         entradas.append(["Conciliação da pré-cura • L.1.1.2 g e L.2.3.2", " ".join(meta["alertas_pre_cura"])])
     if meta.get("vinculo"):
         entradas.append(["Vínculos finais",meta["vinculo"]])
+    formulario = meta.get("formulario", {})
+    inversao = formulario.get("final/neg_interno/status", "")
+    if inversao.startswith("Sim"):
+        referencia = (formulario.get("final/neg_interno/prova") or "").strip()
+        registro = ("Verificação externa registrada pelo responsável. " + referencia
+                    if inversao == "Sim, verificado à parte" and referencia
+                    else "Pendente. Informar a referência da verificação externa.")
+        entradas.append(["Momento negativo interno • ELU", registro])
     if c.nulo_dir is not None:
         entradas.append(["Região de momento positivo",f"Zeros em x = {num(c.nulo_esq)} e {num(c.fim_positivo)} mm. Le = {num(c.le_positivo)} mm."])
     if meta.get("Ma_Rd_FLA_kNm") is not None:
@@ -114,13 +122,23 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
         if intervalo is not None and intervalo > 450:
             texto+=" Rever as estações ou prever fixações intermediárias."
         entradas.append(["Ancoragem da fôrma • L.2.6.2 b",texto])
+        if meta.get("modulacao_nervuras"):
+            entradas.append(["Modulação das nervuras",meta["modulacao_nervuras"]])
     elif c.fundo_livre is not None or c.topo_livre is not None:
         larguras=" e ".join(f"{num(valor)} mm no {local}" for local,valor in (
             ("fundo",c.fundo_livre),("topo",c.topo_livre)) if valor is not None)
-        ocupacao=(c.pinos_linha-1)*c.afast_transv+c.diametro
-        texto=larguras+f". Os fustes ocupam {num(ocupacao)} mm."
+        texto=larguras+f". Os fustes ocupam {num(c.largura_fustes)} mm."
+        if c.desvio_stud is not None:
+            texto+=f" Com desvio de {num(c.desvio_stud)} mm, a abertura mínima geométrica é {num(c.largura_fustes+2*c.desvio_stud)} mm."
+            folgas=r.get("folgas_nervura",{})
+            if folgas:
+                valores=", ".join(f"{face} {num(folga)} mm" for face,folga in folgas.items())
+                texto+=f" Folgas geométricas ({valores}). Valores negativos indicam interferência."
+        else:
+            texto+=" A ocupação considera o grupo centrado. Confirmar a posição real no detalhe."
         if c.pinos_linha>1 and c.fundo_livre is not None:
-            minimo,maximo=faixa_transversal(p.bf,c.fundo_livre,c.topo_livre,c.pinos_linha,c.diametro)
+            minimo,maximo=faixa_transversal(p.bf,c.fundo_livre,c.topo_livre,c.pinos_linha,c.diametro,
+                                            desvio_mesa=c.desvio_mesa,desvio_fundo=c.desvio_stud,folga=c.folga_solda)
             if maximo<minimo:
                 texto+=" Não há espaço para o grupo com o afastamento mínimo. Rever o arranjo e recalcular."
             elif not minimo<=c.afast_transv<=maximo:
@@ -195,11 +213,20 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
         if r.get("folgas_nervura"):
             texto=" e ".join(f"{num(folga)} mm no {face}" for face,folga in r["folgas_nervura"].items())
             entradas.append(["Encaixe longitudinal do fuste",f"Folga de {texto}. Valores negativos indicam interferência com a fôrma. Conferir o espaço para a soldagem."])
+    if formulario.get("flecha/parcela"):
+        entradas.append(["Parcela de flecha verificada", formulario["flecha/parcela"]])
     if meta.get("resultado_diagramas_els"):
         f = meta["resultado_diagramas_els"]
         entradas.append(["Origem dos diagramas ELS",meta["diagramas_ativos_els"]["referencia"]])
         entradas.append(["Flecha por diagramas ELS",
             f"{num(f['flecha_mm'])} mm em x = {num(f['abscissa_mm'])} mm. Integração de −M/(EI) por trecho, relativa à corda dos apoios."])
+        fases = {"aco":"aço antes da cura", "curta":"curta duração", "longa":"longa duração"}
+        for item in f.get("conferencia_inercias", []):
+            minimo, maximo = item["min_cm4"], item["max_cm4"]
+            dados = num(minimo) if minimo == maximo else f"{num(minimo)} a {num(maximo)}"
+            entradas.append(["Inércia • "+fases.get(item["fase"],item["fase"]),
+                             f"CSV de serviço com {dados} cm⁴. Referência do app de {num(item['referencia_cm4'])} cm⁴."
+                             + (" Conferir a rigidez adotada e a unidade." if item["alerta"] else "")])
     if criterio := meta.get("criterio_flecha"):
         divisor=criterio.get("divisor")
         limite=f"{num(criterio['limite_mm'],3)} mm"

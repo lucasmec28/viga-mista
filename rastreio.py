@@ -14,8 +14,12 @@ def origem_json(bytes_json):
         if valor is not None and (not isinstance(valor, str) or len(valor) > limite):
             raise ValueError(f"Conteúdo inválido em {campo}. O caso anterior foi preservado.")
     campos = d.get("formulario") or {}
-    if "Limite aplicável à flecha verificada (mm)" in campos and "flecha/criterio" not in campos:
-        origem["criterio_flecha"] = {"revalidar": True}
+    if ("Limite aplicável à flecha verificada (mm)" in campos and
+            ("flecha/criterio" not in campos or d.get("versão") in ("0.8.2", "0.8.3"))):
+        # Um arquivo antigo pode ter gravado L/divisor no lugar do limite
+        # fixo escolhido. O valor original não é recuperável a partir disso.
+        anterior = origem.get("criterio_flecha")
+        origem["criterio_flecha"] = dict(anterior if isinstance(anterior,dict) else {}, revalidar=True)
     return origem
 
 def assinatura(dados):

@@ -1,10 +1,19 @@
 # Viga mista LRO
 
-Verificador Streamlit em português para viga de piso I com mesas centradas na alma, prismática, biapoiada ou com momentos negativos nos apoios, de alma cheia compacta, com steel deck e pinos de cabeça soldados através da fôrma. ABNT NBR 8800:2024 com a Errata 1 de 25/02/2025. Versão 0.8.3.
+Verificador Streamlit em português para viga de piso I com mesas centradas na alma, prismática, biapoiada ou com momentos negativos nos apoios, de alma cheia compacta, com steel deck e pinos de cabeça soldados através da fôrma. ABNT NBR 8800:2024 com a Errata 1 de 25/02/2025. Versão 0.8.4.
+
+## Revisão 0.8.4
+
+Consulte os [casos de verificação da auditoria](docs/REVISAO_084.md). As mudanças afetam principalmente a estabilidade da mesa inferior após a cura, a geometria dos conectores e os registros de fechamento.
+
+- **Apoios com momento negativo** — Em **Esforços e fases**, meça Lb até a primeira contenção efetiva. Quando a mesa inferior ainda estiver comprimida além dela, abra **Após a cura • estabilidade entre contenções**. Confira os trechos, as posições das outras contenções e as ordenadas assinadas da mesma combinação. A nova verificação entra no índice de utilização da viga e nas memórias. Ao mudar Lb ou o vão, confira as novas abscissas antes de preencher M2 e MCL.
+- **Emendas da fôrma** — Em **Conectores**, informe os eixos reais em milímetros desde o apoio esquerdo quando o passo entre painéis variar. Se necessário, marque **Usar coordenadas de projeto fora da malha nominal** e cite o detalhe confirmado no fechamento. Confira o afastamento em relação à parede mais próxima em todo o corte.
+- **Flecha** — Selecione **Total** ou **Incremental** conforme o critério de serviço. No segundo caso, informe apenas os incrementos e registre a etapa de referência. O limite fixo e o divisor são guardados separadamente. Para diagramas em CSV, use as inércias em cm⁴ por fase e leia os avisos de compatibilidade.
+- **Reabertura dos casos** — Revise os limites antigos de flecha com os registros de projeto. Se a versão anterior já substituiu um limite, o JSON contém só o valor gravado. A 0.8.4 pede confirmação de limites fixos antigos e uma nova conferência das verificações externas ao migrar. Registros desmarcados permanecem pendentes ao editar o caso.
 
 ## Ao abrir um caso anterior à versão 0.8.3
 
-Importe o JSON original e confira os avisos antes de exportar a nova memória. A versão 0.8.3 recalcula as verificações e identifica a situação do caso na tela, no JSON e nas memórias. Se a importação for recusada, o caso aberto é mantido.
+Importe o JSON original e confira os avisos antes de exportar a nova memória. O aplicativo recalcula as verificações e identifica a situação do caso na tela, no JSON e nas memórias. Se a importação for recusada, o caso aberto é mantido.
 
 - **Aço do perfil** — Registre a norma e o grau do aço em **Viga e laje** para concluir o fechamento. Confira o fy nominal aplicável à espessura. O app não deduz essa informação da bitola do perfil.
 - **Laço de borda** — Informe a bitola e a distância vertical do topo do pino até a **face superior da barra**. A cota antiga é apresentada para conferência porque a face de referência não era explícita.
@@ -23,7 +32,7 @@ Passe o mouse sobre o ícone de interrogação ao lado dos campos para consultar
 - **Nervuras paralelas** – Confira a largura livre no fundo, além de bF. Ao informar as cotas do trapézio, o app também verifica eventual estreitamento no topo. Para calcular folgas laterais, informe o desvio do centro do grupo em relação à mesa e à nervura e a folga exigida pelo procedimento de soldagem. Se essa conferência ficar externa, identifique o detalhe no fechamento.
 - **Nervuras perpendiculares** – O maior intervalo real entre estações determina a verificação das fixações. Quando houver fixações adicionais, informe o maior intervalo entre todas as fixações consecutivas. O cálculo uniforme de costura d-d requer pelo menos duas estações, passo constante e recuos de até um passo nas duas extremidades. Esse critério delimita o modelo do aplicativo. Fora dele, confira a transferência local e a costura em memória externa mesmo com a opção d-d desativada.
 - **Cargas concentradas e apoios** – O app calcula a resistência do aço à FLA para mesas iguais e alma compacta. Para mesas desiguais, forneça a resistência e sua referência. Nos apoios, confira M2 e MCL com sinal no mesmo diagrama, entre contenções efetivas. A inércia fissurada informada para o Robot e as tensões de serviço usam a mesma relação entre módulos.
-- **Flecha e arquivos** – Escolha L/divisor ou um limite fixo em mm. O primeiro acompanha o vão. O segundo exige confirmação após a mudança do vão ou a importação de limite antigo sem critério. O último CSV substitui o anterior mesmo antes da confirmação. Ao importar um caso antigo, confira as referências, os dados da fôrma e os diagramas antes de emitir nova memória.
+- **Flecha e arquivos** – Escolha L/divisor ou um limite fixo em mm. O primeiro acompanha o vão. O segundo exige confirmação após mudar o vão ou importar um caso de versão anterior com limite fixo. O último CSV substitui o anterior mesmo antes da confirmação. Ao importar um caso antigo, confira as referências, os dados da fôrma e os diagramas antes de emitir nova memória.
 - **Memória completa** – A tela, o resumo e a última equação do Word incluem a flexão que governa o lote. A utilização da viga em ELU não resume a aprovação dos conectores nem do ELS. Verifique o status geral e as pendências.
 
 ## Execução

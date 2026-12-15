@@ -70,6 +70,32 @@ def verificar_lote(caso, regioes):
 
 MODELO_CRITICAS = "combinacao;pico_mm;secao_mm;msd_kNm\n"
 
+def registrar_secao(posicoes, x):
+    """Uma única ordenada por abscissa na mesma combinação e região positiva."""
+    i = bisect_left(posicoes, x)
+    if ((i and x - posicoes[i-1] <= TOL)
+            or (i < len(posicoes) and posicoes[i] - x <= TOL)):
+        local = f"{x:.7f}".rstrip("0").rstrip(".").replace(".", ",")
+        raise ValueError(f"Seção repetida em x = {local} mm. Informe o momento uma única vez "
+                         "para esta combinação. Separe combinações diferentes no lote ELU.")
+    posicoes.insert(i, x)
+
+
+def separar_secoes(entradas, pico, maximo):
+    """Separa a seção do pico já verificada, sem ocultar duplicações ou conflitos."""
+    posicoes, adicionais = [], []
+    coincide = False
+    for x, m in entradas:
+        registrar_secao(posicoes, x)
+        if pico is not None and abs(x-pico) <= TOL and maximo is not None:
+            if abs(m-maximo) > 1e-6:
+                raise ValueError("O momento na seção coincidente precisa ser igual ao do pico.")
+            coincide = True
+        else:
+            adicionais.append((x, m))
+    return adicionais, coincide
+
+
 def criticas_lote(caso, regioes, conteudo, mra):
     """L.4.3.1 com QRd constante; os valores informados são da mesma combinação."""
     from calculo import verifica, secao_critica
@@ -81,11 +107,12 @@ def criticas_lote(caso, regioes, conteudo, mra):
     mapa={(comb,p):(e,d,m) for comb,e,p,d,m in regioes}
     cache={}
     res=[]
-    vistas=set()
+    vistas=defaultdict(list)
+    quantidade=0
     for row in leitor:
         if not any(x.strip() for x in row):
             continue
-        if len(row)!=4 or len(vistas)>=3000:
+        if len(row)!=4 or quantidade>=3000:
             raise ValueError(f"Linha {leitor.line_num}: use quatro colunas, até 3.000 seções.")
         comb=row[0].strip()
         try:
@@ -96,10 +123,14 @@ def criticas_lote(caso, regioes, conteudo, mra):
         if not all(map(isfinite,(pico,x,msd))) or k not in mapa:
             raise ValueError(f"Linha {leitor.line_num}: use uma combinação e pico da tabela de regiões positivas.")
         e,d,m=mapa[k]
-        if not e<x<d or not 0<=msd<=m or (k,x) in vistas:
-            raise ValueError(f"Linha {leitor.line_num}: seção fora da região positiva, repetida ou momento incompatível com o pico.")
-        vistas.add((k,x))
-        if abs(x-pico)<1e-7:
+        if not e<x<d or not 0<=msd<=m:
+            raise ValueError(f"Linha {leitor.line_num}: seção fora da região positiva ou momento incompatível com o pico.")
+        try:
+            registrar_secao(vistas[k], x)
+        except ValueError as erro:
+            raise ValueError(f"Linha {leitor.line_num} • {comb} • {erro}") from erro
+        quantidade+=1
+        if abs(x-pico)<=TOL:
             if abs(msd-m)>1e-6:
                 raise ValueError("O momento na seção coincidente precisa ser igual ao do pico.")
             continue

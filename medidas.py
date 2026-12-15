@@ -15,10 +15,13 @@ def faixa_pino(hf, altura, comercial, cobrimento, diametro=19.):
     return minimo, maximo, sugestao
 
 
-def faixa_transversal(mesa, fundo, topo, grupo, diametro=19.):
+def faixa_transversal(mesa, fundo, topo, grupo, diametro=19., *,
+                      desvio_mesa=None, desvio_fundo=None, folga=None):
+    """Folga do procedimento na mesa e no fundo. O topo limita o contorno do grupo."""
     if grupo < 2:
         raise ValueError("O espaçamento transversal exige ao menos dois pinos.")
-    largura = min(v for v in (mesa, fundo, topo) if v is not None)
+    limites = [(mesa, desvio_mesa, folga), (fundo, desvio_fundo, folga), (topo, desvio_fundo, 0.)]
+    largura = min(v-2*(abs(d or 0.)+(f or 0.)) for v,d,f in limites if v is not None)
     return 4*diametro, (largura-diametro)/(grupo-1)
 
 

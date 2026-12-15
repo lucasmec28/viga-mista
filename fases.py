@@ -1,7 +1,7 @@
 """Resistência do perfil isolado e da seção fissurada. Comprimentos em mm, momentos em kN·m."""
 from math import ceil, isfinite, pi, sqrt
 
-from calculo import E, GA, validar_fy_perfil
+from calculo import E, GA, tensao_bloco_concreto, validar_fy_perfil
 from propriedades_gerdau import TORSOES
 
 G = 77_000.0
@@ -34,8 +34,63 @@ def propriedades(p, nome):
             (2*p.bf*p.tf**3+p.hw*p.tw**3)/3, p.bf**3*p.tf*(p.d-p.tf)**2/24)
 
 
+def sensibilidade_laminado(c, nome, r, lote=()):
+    """Compara o bloco de L.2.3.1.1.1 com a integração a partir de Zx.
+
+    Na alma plana a LNP se desloca u = Ccd/(2 tw fyd) desde a meia altura.
+    Apenas a faixa de espessura tw e altura u troca de sinal. A perda no
+    momento plástico em torno do centro equivale a fyd tw u². O braço de
+    Ccd vai desse centro ao centroide do bloco de concreto. O valor obtido
+    serve para avaliar a representação dos raios, sem alterar o MRd adotado.
+    """
+    if nome not in TORSOES:
+        return []
+    p, fyd = c.perfil, c.fy/GA
+    zx = TORSOES[nome][0]*1000
+
+    def comparar(rotulo, pico, msd, mrd, comp, bloco):
+        # Para LNP na laje ou na mesa, a parte comprimida não atinge os raios.
+        area_alma = (p.area-comp/fyd)/2 - p.bf*p.tf
+        if area_alma <= 0:
+            return None
+        u = comp/(2*p.tw*fyd)
+        dados = dict(combinacao=rotulo, pico_mm=pico, MSd_kNm=msd, MRd_adotado_kNm=mrd,
+                     yp_adotado_mm=p.tf+area_alma/p.tw, Zx_cm3=zx/1000,
+                     MRd_Zx_kNm=None, margem_sensivel=False)
+        if u <= p.h_plana/2:
+            ref = (fyd*(zx-p.tw*u*u) + comp*(p.d/2+c.altura_laje-bloco/2))/1e6
+            dados.update(MRd_Zx_kNm=ref, yp_Zx_mm=p.d/2-u, diferenca_percentual=100*(mrd/ref-1),
+                         margem_sensivel=abs(msd-mrd) <= abs(ref-mrd)+1e-9)
+        return dados
+
+    principal = comparar("Caso principal", c.x_max, c.msd, r["mrd"], r["eta"]*r["fhd"]*1000, r["bloco"])
+    # O lado menos conectado determina Ccd. Examinar todas as regiões, sem
+    # limitar a procura à de maior utilização, que pode ter a LNP na laje.
+    regioes = {}
+    for trecho in lote:
+        chave = (trecho["combinacao"], trecho["pico_mm"])
+        if chave not in regioes or trecho["eta"] < regioes[chave]["eta"]:
+            regioes[chave] = trecho
+    critico = None
+    maior = None
+    for (rotulo, pico), t in regioes.items():
+        comp = t["eta"]*t["fhd_kN"]*1000
+        bloco = comp/(tensao_bloco_concreto(c.fck)*t["b_efetiva_mm"])
+        d = comparar(rotulo, pico, t["msd_kNm"], t["mrd_kNm"], comp, bloco)
+        if d:
+            # Mostrar primeiro uma eventual mudança de conclusão e, em
+            # seguida, a menor folga relativa entre os demais casos do lote.
+            ref = d["MRd_Zx_kNm"]
+            muda = ref is not None and ((d["MSd_kNm"] > ref+1e-9) != (d["MSd_kNm"] > d["MRd_adotado_kNm"]+1e-9))
+            ordem = (muda, d["margem_sensivel"], -abs(1-d["MSd_kNm"]/d["MRd_adotado_kNm"]))
+            if maior is None or ordem > maior:
+                maior, critico = ordem, d
+    return [d for d in (principal, critico) if d]
+
+
 def limite_fla(p, nome, fy):
     """Teto em kN·m. Só é Ma,Rd automático para seção simétrica com alma compacta."""
+    p.validar()
     validar_fy_perfil(fy)
     if p.bf == p.bi and p.tf == p.ti:
         zx = propriedades(p, nome)[0]
@@ -91,8 +146,14 @@ def resistencia_aco(p, nome, fy, metodo, *, lb=None, cb=1.0, c2=0.0, zg=0.0, mcr
                                  "Confira os momentos a 1/4, 1/2 e 3/4 de Lb e o máximo do mesmo trecho.")
             if metodo in (CENTRO,TRACIONADA):
                 c2 = zg = 0.0
-            if not all(isfinite(v) and v >= 0 for v in (c2,zg)):
-                raise ValueError("O cálculo de carga superior requer altura e C2 não negativos.")
+            if metodo == TOPO:
+                if zg is None or not isfinite(zg) or zg <= 0:
+                    face = f"{p.d/2:g}".replace(".", ",")
+                    raise ValueError(f"A carga superior requer zg maior que zero. Na face superior, use {face} mm. "
+                                     "Se a força passa pelo centro de cisalhamento, escolha a opção de cargas na meia altura. "
+                                     "Consulte a Figura 2.1 de SN003b.")
+                if c2 is None or not isfinite(c2) or c2 < 0:
+                    raise ValueError("O cálculo de carga superior requer C2 não negativo.")
             # SN003b, eq. (1), duplamente simétrica. Forma racional evita cancelamento.
             termo = cw/iy+lb**2*G*it/(pi**2*E*iy)
             ex = c2*zg
@@ -130,6 +191,7 @@ def negativo_misto(c, r, nome, lado, area, fys, cobr_eixo, metodo, *, cdist=None
     """L.2.4/L.2.5. Perfil duplamente simétrico, LNP dentro da alma plana."""
     validar_fy_perfil(c.fy)
     p = c.perfil
+    p.validar()
     zx, _, _, _ = propriedades(p, nome)
     secao = secao_fissurada(c, area, cobr_eixo)
     positivo(fys,"resistência característica das barras")

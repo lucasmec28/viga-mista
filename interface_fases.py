@@ -31,14 +31,25 @@ def trecho_aco(form, p, nome, fy, titulo, chave, unid, conv, msd, mesa):
         opt["lb"] = entrada(form, "Lb entre contenções efetivas (mm) • "+titulo, chave+"/lb", .01)
         st.caption("Modelo de garfos nos limites do trecho, com contenção lateral e à torção e empenamento livre. "
                    "O ponto de momento nulo, a escora vertical e a divisão da barra no Robot só delimitam Lb se houver contenção eficaz.")
+        if chave.startswith("final/"):
+            st.caption("Meça Lb do apoio até a primeira contenção efetiva da mesa inferior. Se houver compressão além dela, confira também os trechos internos abaixo dos apoios.")
         if metodo == TRACIONADA:
             st.caption("5.4.2.4 a · mesa superior continuamente contida e tracionada em pelo menos uma extremidade. Forças transversais para baixo, em direção à mesa livre. Use sinal negativo quando a mesa inferior estiver comprimida.")
             if chave.startswith("final/"):
-                st.caption("Meça Lb desde este apoio até a outra contenção. Se for o vão inteiro, M2 é o momento assinado do apoio oposto. O maior momento de compressão da mesa livre será usado como M1 no cálculo.")
+                st.caption("Se Lb for o vão inteiro, M2 é o momento assinado do apoio oposto. O maior momento de compressão da mesa livre será usado como M1 no cálculo.")
             else:
                 st.caption("Informe em |M1| o momento no extremo que mais comprime a mesa livre. "
                            "Se M2 ou MCL for positivo, inclua o trecho de momento positivo da mesma combinação na concretagem.")
             opt["m1"]=-msd
+            anterior = st.session_state.get("ultimo_formulario", {})
+            vao = "Vão da viga entre eixos de apoio (mm)"
+            mudou = (anterior.get(chave+"/lb") != opt["lb"] or
+                     (chave.startswith("final/") and anterior.get(vao) != form.valores.get(vao)))
+            if mudou and not st.session_state.get("conferir_json"):
+                limpos = [k.upper() for k in ("m2","mcl") if form.limpar_leitura_anterior(chave+"/"+k+"/")]
+                if limpos:
+                    st.warning("O trecho mudou. Leia novamente " + " e ".join(limpos) +
+                               " nas posições atuais do diagrama de momentos.")
             for id_,simbolo in (("m2","M2 na outra extremidade"),("mcl","MCL no centro de Lb")):
                 opt[id_] = form.momento(f"{simbolo} ({unid}, com sinal) • "+titulo,
                                         chave+"/"+id_+"/", unid, conv)
@@ -46,17 +57,28 @@ def trecho_aco(form, p, nome, fy, titulo, chave, unid, conv, msd, mesa):
             opt["cb"] = form.number_input("Cb do trecho • "+titulo, min_value=.01, value=1.0,key=chave+"/cb",
                 help="1,00 para momento uniforme ou escolha conservadora nas condições de 5.4.2.3. Para carga gravitacional acima da meia altura sem contenção, use a opção de carga superior.")
         else:
-            padrao = form.selectbox("Diagrama entre contenções • "+titulo,[GERAL,UNIFORME,CENTRAL],key=chave+"/diagrama")
+            padrao = form.selectbox("Diagrama entre contenções • "+titulo,[GERAL,UNIFORME,CENTRAL],key=chave+"/diagrama",
+                                    help="A tabela 3.2 de SN003b pressupõe, nos dois casos simples aqui disponíveis, "
+                                         "carga para baixo aplicada acima do centro de cisalhamento e flexão positiva. "
+                                         "Para momento negativo, confira o sentido da carga e os momentos de extremidade.")
             extras["diagrama"]=padrao
             st.markdown("[Diagramas e coeficientes C1 e C2 · NCCI SN003b](https://steelconstruction.info/upload/Wiki-Files/0/0f/SN003b.pdf)")
             if padrao == GERAL:
                 opt["cb"] = entrada(form,"C1 do diagrama real • "+titulo,chave+"/c1",.01)
                 opt["c2"] = entrada(form,"C2 do diagrama real • "+titulo,chave+"/c2")
+                if opt["c2"] == 0:
+                    st.warning("C2 igual a zero elimina o efeito da altura de aplicação. Confira o diagrama e o coeficiente na análise de estabilidade.")
             else:
                 opt["cb"],opt["c2"] = (1.127,.454) if padrao==UNIFORME else (1.348,.630)
-                st.caption("Coeficientes de SN003b, tabela 3.2, para trecho simplesmente apoiado com a carga indicada.")
+                st.caption("SN003b, tabela 3.2 · trecho simplesmente apoiado, carga para baixo e momento positivo.")
             opt["zg"] = entrada(form,"Altura da linha de carga acima do centro de cisalhamento (mm) • "+titulo,chave+"/zg")
-            if p: st.caption(f"Na face superior deste perfil de mesas iguais, zg = {p.d/2:g} mm." if p.bi==p.bf and p.ti==p.tf else "Meça zg desde o centro de cisalhamento.")
+            if p:
+                face = f"{p.d/2:g}".replace(".", ",")
+                st.caption(f"Na face superior deste perfil de mesas iguais, zg = {face} mm." if p.bi==p.bf and p.ti==p.tf else "Meça zg desde o centro de cisalhamento.")
+            if padrao != GERAL and mesa == "inferior":
+                raise ValueError("O diagrama simples com carga para baixo e momentos nulos nas extremidades é incompatível "
+                                 "com momento negativo. Confira o sinal. Para momentos de extremidade, informe C1 e C2 "
+                                 "do diagrama real. Para carga ascendente na face superior, informe Mcr ou MRd da análise específica.")
     elif metodo == CRITICO:
         opt["mcr"] = momento(form,"Mcr elástico do trecho • "+titulo,chave+"/mcr",unid,conv,.001)
         st.caption("Inclua vínculos, posição das cargas e diagrama real. Mcr é o momento crítico elástico do modo lateral da viga.")
@@ -192,6 +214,14 @@ def conferir_pre_cura(escorada, campos, momentos, momentos_flecha, els_apoios, d
                            f"sem momento {sinal} informado no ELU de obra. Confira as combinações e os apoios provisórios.")
     if campos.get("obra/flecha") and not any(elu.values()):
         motivos.append("Há flecha de concretagem sem momentos de obra informados. Confira a origem do deslocamento.")
+    if campos.get("flecha/parcela","Total") == "Total" and (momentos_flecha or diagramas is not None):
+        tensoes_pre = bool(momentos and momentos[0]) or any(v for v,_ in els_apoios.values())
+        flecha_pre = (any(momentos_flecha[0]) if momentos_flecha else
+                      any(diagramas.get("extremos_pre_cura_kNm",[])))
+        if tensoes_pre and not flecha_pre:
+            motivos.append("As tensões de serviço incluem a pré-cura, mas a flecha total omite essa parcela. "
+                           "Confira os incrementos no aço. Se o limite abrange apenas parte do deslocamento, "
+                           "selecione a flecha incremental. Ver B.2.4 e B.3.3.")
     return motivos
 
 
@@ -270,6 +300,26 @@ def orientar_apoios(form, apoios, vao, ze, xmax, zd, msd, unid, conv):
         st.caption(f"**Apoio {lado}** · " + " · ".join(dicas))
 
 
+def validar_ordenada(local, x, lido, apoios, vao, ze, xmax, zd, msd, unid, conv):
+    """O mesmo diagrama e convenção de sinais valem nos apoios e entre contenções."""
+    esperado, origem = _momento_conhecido(x, apoios, vao, ze, xmax, zd, msd)
+    tolerancia = .0005 * conv + 1e-9
+    if esperado is not None:
+        if abs(lido-esperado) > tolerancia or lido*esperado < 0:
+            raise ValueError(f"{local} deve ser {_momento_texto(esperado, unid, conv)} ({origem}). Confira o sinal e a combinação.")
+    elif ze < x < zd:
+        if lido <= 0 or lido > msd + tolerancia:
+            raise ValueError(f"{local} está entre os zeros. Informe um momento positivo de até {_momento_texto(msd, unid, conv)}.")
+    elif lido >= 0:
+        raise ValueError(f"{local} está na região negativa. Confira o sinal, o trecho destravado e os zeros da combinação.")
+    else:
+        # O modelo de tramo pressupõe máximos negativos nos respectivos apoios.
+        extremo = "esquerdo" if x < ze else "direito"
+        limite = apoios.get(extremo, {}).get("msd")
+        if limite is not None and -lido > limite + tolerancia:
+            raise ValueError(f"{local} supera em módulo o momento do apoio {extremo}, {_momento_texto(-limite, unid, conv)}. Confira o diagrama da combinação.")
+
+
 def validar_diagrama_apoio(c, lado, dados, apoios, unid="kN·m", conv=1.):
     """Confronta os pontos de 5.4.2.4 a com a mesma combinação do tramo final."""
     lb = dados["lb"]
@@ -279,23 +329,9 @@ def validar_diagrama_apoio(c, lado, dados, apoios, unid="kN·m", conv=1.):
     # Campos de momento com três casas na unidade escolhida.
     tolerancia = .0005 * conv + 1e-9
     for campo, x in _pontos_trecho(lado, lb, c.vao):
-        lido = leituras[campo]
-        esperado, origem = _momento_conhecido(x, apoios, c.vao, c.nulo_esq, c.x_max, c.fim_positivo, c.msd)
         local = f"Apoio {lado} • {campo} em x = {_numero(x)} mm"
-        if esperado is not None:
-            if abs(lido-esperado) > tolerancia or lido*esperado < 0:
-                raise ValueError(f"{local} deve ser {_momento_texto(esperado, unid, conv)} ({origem}). Confira o sinal e a combinação.")
-        elif c.nulo_esq < x < c.fim_positivo:
-            if lido <= 0 or lido > c.msd + tolerancia:
-                raise ValueError(f"{local} está entre os zeros. Informe um momento positivo de até {_momento_texto(c.msd, unid, conv)}.")
-        elif lido >= 0:
-            raise ValueError(f"{local} está na região negativa. Confira o sinal, o trecho destravado e os zeros da combinação.")
-        else:
-            # O modelo de tramo pressupõe máximos negativos nos respectivos apoios.
-            extremo = "esquerdo" if x < c.nulo_esq else "direito"
-            limite = apoios.get(extremo, {}).get("msd")
-            if limite is not None and -lido > limite + tolerancia:
-                raise ValueError(f"{local} supera em módulo o momento do apoio {extremo}, {_momento_texto(-limite, unid, conv)}. Confira o diagrama da combinação.")
+        validar_ordenada(local, x, leituras[campo], apoios, c.vao, c.nulo_esq, c.x_max,
+                         c.fim_positivo, c.msd, unid, conv)
     outro = "direito" if lado == "esquerdo" else "esquerdo"
     oposto = apoios.get(outro, {}).get("aco") or {}
     if abs(lb-c.vao) <= .001:

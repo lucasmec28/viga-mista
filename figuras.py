@@ -54,7 +54,7 @@ def _pinos(ax,c,eixos):
 
 
 def _eixos(c):
-    return [(i-(c.pinos_linha-1)/2)*c.afast_transv for i in range(c.pinos_linha)]
+    return [(c.desvio_mesa or 0.)+(i-(c.pinos_linha-1)/2)*c.afast_transv for i in range(c.pinos_linha)]
 
 
 def _meias_larguras(c):
@@ -83,7 +83,8 @@ def secao(c,largura_definida=True):
         ax.add_patch(Rectangle((xe,hf),xd-xe,topo-hf,facecolor=LAJE,edgecolor=TRACO,lw=1))
     if c.paralelo:
         baixo,alto=_meias_larguras(c)
-        nervura=Polygon([(-alto,hf),(-baixo,0),(baixo,0),(alto,hf)],facecolor="#e9efeb",edgecolor=TRACO,lw=1,
+        centro=(c.desvio_mesa or 0.)-(c.desvio_stud or 0.)
+        nervura=Polygon([(centro-alto,hf),(centro-baixo,0),(centro+baixo,0),(centro+alto,hf)],facecolor="#e9efeb",edgecolor=TRACO,lw=1,
                         ls="-" if c.fundo_livre and c.topo_livre else "--")
         ax.add_patch(nervura)
         nervura.set_clip_path(Rectangle((xe,0),xd-xe,hf,transform=ax.transData))
@@ -98,7 +99,7 @@ def secao(c,largura_definida=True):
     cota_v(ax,xl,0,topo,xe,"H "+n(topo),"right")
     cota_v(ax,xr,0,hf,xd,"hF "+n(hf))
     cota_v(ax,xr,hf,topo,xd,"tc "+n(topo-hf))
-    ultimo=(c.pinos_linha-1)*c.afast_transv/2
+    ultimo=_eixos(c)[-1]
     xstud=ultimo+c.diametro*.9+folga*.3
     cota_v(ax,xstud,0,c.altura_pino,ultimo+c.diametro/2,"stud "+n(c.altura_pino))
     ax.annotate(f"Ø{c.diametro:g}",(ultimo-c.diametro/2,c.altura_pino*.52),
@@ -156,18 +157,22 @@ def _detalhe_paralelo(c,pitch):
     ax,dados=fig.subplots(1,2,gridspec_kw={"width_ratios":[2.7,1]})
     ax.axis("off")
     dados.axis("off")
-    eixos=_eixos(c)
+    desvio=c.desvio_stud or 0.
+    centro_mesa=desvio-(c.desvio_mesa or 0.)
+    eixos=[x+centro_mesa for x in _eixos(c)]
     baixo,alto=_meias_larguras(c)
     ocupacao=eixos[-1]-eixos[0]+c.diametro
     altura=max(c.altura_laje,c.altura_pino,c.hf)
     meia_mesa=c.perfil.bf/2
     margem=max(altura,meia_mesa,alto,baixo,ocupacao/2)*.20
-    borda=max(baixo,alto,meia_mesa,eixos[-1]+c.diametro*.8)+margem
+    borda=max(baixo,alto,abs(centro_mesa)+meia_mesa,eixos[-1]+c.diametro*.8)+margem
     xs=[-borda,-alto,-baixo,baixo,alto,borda]
     ys=[c.hf,c.hf,0,0,c.hf,c.hf]
     ax.fill_between(xs,ys,c.altura_laje,color=LAJE)
     ax.plot([-borda,borda],[c.altura_laje]*2,color=TRACO,lw=1)
-    ax.add_patch(Rectangle((-meia_mesa,-c.perfil.tf),c.perfil.bf,c.perfil.tf,color=ACO))
+    ax.add_patch(Rectangle((centro_mesa-meia_mesa,-c.perfil.tf),c.perfil.bf,c.perfil.tf,color=ACO))
+    if desvio:
+        ax.axvline(0,ymin=.24,ymax=.79,color=TRACO,ls=":",lw=.8)
     _pinos(ax,c,eixos)
     ax.plot(xs,ys,color=ACO,lw=1.5,ls="-" if c.fundo_livre and c.topo_livre else "--")
     x=borda+.4*margem
@@ -190,17 +195,19 @@ def _detalhe_paralelo(c,pitch):
     dados.text(0,.98,"NERVURA PARALELA",va="top",weight="bold",fontsize=10,color=ACO)
     for j,(titulo,valor) in enumerate([
         ("Pinos por estação",f"{c.pinos_linha} × Ø{c.diametro:g} mm  ·  h = {n(c.altura_pino)} mm"),
-        ("Ocupação dos fustes",f"{n(ocupacao)} mm"),
+        ("Ocupação dos fustes / desvio",f"{n(ocupacao)} / {n(desvio)} mm") if desvio else ("Ocupação dos fustes",f"{n(ocupacao)} mm"),
         ("Largura da mesa superior",f"{n(c.perfil.bf)} mm"),
         ("Abertura livre no topo",f"{n(c.topo_livre)} mm" if c.topo_livre is not None else "A confirmar"),
         ("bF adotada / passo",f"{n(c.bf_nervura)} / {n(pitch)} mm")]):
         dados.text(0,.82-.15*j,titulo,fontsize=8,color="#536970")
         dados.text(0,.756-.15*j,valor,fontsize=9,color=TEXTO)
     limites=[("fundo",c.fundo_livre),("topo",c.topo_livre),("mesa",c.perfil.bf)]
-    conflitos=[local for local,livre in limites if livre is not None and ocupacao>livre]
+    conflitos=[local for local,livre in limites if livre is not None and
+               ocupacao+2*((c.desvio_mesa or 0.) if local=="mesa" else desvio)>livre+1e-9]
     aviso="Não cabe · "+", ".join(conflitos) if conflitos else "Conferir encaixe e solda"
     dados.text(0,.045,aviso,weight="bold",fontsize=9,color=PINO)
-    nota="Cotas em mm. Grupo centrado para ilustração. "
+    nota=("Cotas em mm. Desvios representados em módulo à direita. " if c.desvio_stud is not None
+          else "Cotas em mm. Grupo centrado para ilustração. ")
     if c.fundo_livre is None or c.topo_livre is None:
         nota+="Tracejado indica geometria parcial. "
     fig.text(.02,-.012,nota+"Confira o encaixe e as folgas de soldagem.",size=8,color=TEXTO)

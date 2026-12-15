@@ -1,6 +1,7 @@
 """Viga de alma cheia com região de momento positivo. Unidades internas: N, mm, MPa."""
 from dataclasses import dataclass
 from decimal import Decimal
+from fractions import Fraction
 from functools import lru_cache
 from math import ceil, floor, isfinite, pi, sqrt
 
@@ -66,6 +67,13 @@ class Perfil:
             raise ValueError("A área informada diverge da geometria do perfil I. Confira as unidades.")
         if not 0.98*i_chapas <= self.inercia <= 1.12*i_chapas:
             raise ValueError("Confira a inércia do eixo forte e as dimensões da seção.")
+        # O eixo x é perpendicular à alma. Para o perfil soldado, Iy é exato
+        # pelas três chapas. As bitolas laminadas também têm Ix > Iy tabelado.
+        if self.inercia <= self.iy_chapas:
+            ix, iy = (f"{i/1e4:.2f}".replace(".", ",") for i in (self.inercia, self.iy_chapas))
+            raise ValueError(f"Fora do domínio de flexão no eixo forte. Ix = {ix} cm⁴ e Iy = {iy} cm⁴. "
+                             "Este modelo exige Ix maior que Iy. Confira altura, larguras e orientação da alma "
+                             "ou analise o eixo de flexão pelo método aplicável da NBR 8800, 5.4.2.")
 
 
 def propriedades_chapas(d, bi, bs, ti, ts, tw):
@@ -118,8 +126,16 @@ class Caso:
     fundo_livre: float | None = None
     topo_livre: float | None = None
     largura_mh_real: float | None = None  # cota da seção, independente da largura conservadora
-    desvio_stud: float | None = None  # em módulo. No modo medido, deduzido de e_mh
+    desvio_stud: float | None = None  # em módulo, em relação ao eixo da nervura, para o grupo inteiro
     passo_nervuras: float | None = None  # uma nervura, mesmo com estações salteadas
+    desvio_mesa: float | None = None
+    folga_solda: float | None = None  # exigida no plano de solda, não ao longo de todo o fuste
+    eixos_projeto: bool = False  # lista de projeto sobre nervuras com emendas fora da malha nominal
+
+    @property
+    def largura_fustes(self):
+        """Ocupação no corte normal à nervura. Em corte longitudinal os fustes se sobrepõem."""
+        return self.diametro + ((self.pinos_linha-1)*self.afast_transv if self.paralelo else 0.)
 
     @property
     def base_largura(self):
@@ -161,7 +177,12 @@ def rigidez(p, largura, tc, hf, razao_modular, eta):
 
 
 def momento_plastico(p, fyd, compressao, bloco, altura_laje):
-    """Equilíbrio do bloco plástico; coordenadas medidas para baixo a partir do topo do aço."""
+    """Equilíbrio a partir do topo do aço, conforme L.2.3.1.1.1.
+
+    Nos laminados Aa é tabelada. O bloco comprimido é aproximado pelas
+    larguras da mesa e da alma, sem modelar separadamente as concordâncias.
+    A comparação com Zx em fases.py é uma verificação de sensibilidade.
+    """
     a_comprimida = max(0, (p.area-compressao/fyd)/2)
     a_mesa = p.bf*p.tf
     if a_comprimida <= a_mesa:
@@ -175,6 +196,10 @@ def momento_plastico(p, fyd, compressao, bloco, altura_laje):
         primeiro_momento = a_mesa*p.tf/2+a_alma*(p.tf+(profundidade-p.tf)/2)
     # Momento das tensões em torno do topo do aço. A resultante de forças é nula.
     return (fyd*(p.area*(p.d-p.yc)-2*primeiro_momento)+compressao*(altura_laje-bloco/2))/1e6
+
+
+def tensao_bloco_concreto(fck):
+    return 0.85*min(1, (40/fck)**(1/3))*fck/GC
 
 
 @lru_cache(maxsize=32)
@@ -196,10 +221,13 @@ def validar_fy_perfil(fy):
                          "(NBR 8800:2024, 4.6.2.2.1 a 4.6.2.2.3). Confira a especificação e a espessura do aço.")
 
 
-def geometria_perpendicular(c):
-    """Nervura simétrica. A largura da estação transversal não ocupa o corte longitudinal."""
-    if c.paralelo:
-        return None, {}
+def fora_da_malha(posicoes, primeira, passo):
+    """Tolerância de leitura em mm. A lista ativa conserva as abscissas sem arredondamento."""
+    return any(abs((x-primeira)/passo-round((x-primeira)/passo))*passo > .1 for x in posicoes)
+
+
+def geometria_nervura(c, passo_minimo=None):
+    """Trapézio simétrico. Com paredes retas a menor folga do fuste ocorre num dos extremos."""
     fundo, topo, largura = c.fundo_livre, c.topo_livre, c.largura_mh_real
     desvio = c.desvio_stud
     if largura is not None and (not isfinite(largura) or largura <= 0):
@@ -208,21 +236,20 @@ def geometria_perpendicular(c):
         raise ValueError("Informe o desvio do stud em módulo.")
     if not isfinite(c.emh) or c.emh < 0:
         raise ValueError("Confira a menor folga do stud em hF/2.")
-    if c.passo_nervuras is not None:
-        cotas = (c.bf_nervura, fundo, topo, largura)
-        if (not isfinite(c.passo_nervuras) or c.passo_nervuras <= 0
-                or any(v is not None and v >= c.passo_nervuras for v in cotas)):
-            raise ValueError("As aberturas da nervura devem ser menores que o passo entre duas nervuras do modelo selecionado.")
+    for passo in (c.passo_nervuras, passo_minimo):
+        if passo is not None and (not isfinite(passo) or passo <= 0 or
+                any(v is not None and v >= passo for v in (c.bf_nervura, fundo, topo, largura))):
+            raise ValueError(f"As aberturas da nervura devem ser menores que o passo entre duas nervuras ({passo:g} mm). Confira o corte e a modulação da fôrma.")
     if fundo is not None and topo is not None:
         media = (fundo + topo) / 2
         if largura is not None and abs(largura - media) > 1e-7:
             raise ValueError("Em um trapézio de paredes retas, a largura em hF/2 deve ser a média do fundo e do topo. Use a largura de referência ou reveja o corte.")
         largura = media
-    if topo is not None and c.bf_nervura > topo + 1e-7:
+    if not c.paralelo and topo is not None and c.bf_nervura > topo + 1e-7:
         raise ValueError("A largura bF não pode superar a abertura livre no topo da nervura.")
-    if largura is not None:
-        if fundo is not None and topo is not None and c.bf_nervura > largura + 1e-7:
-            raise ValueError("A largura bF supera a abertura em hF/2 no corte adotado. Confira a geometria da nervura em Viga e laje.")
+    if not c.paralelo and fundo is not None and topo is not None and c.bf_nervura > largura + 1e-7:
+        raise ValueError("A largura bF supera a abertura em hF/2 no corte adotado. Confira a geometria da nervura em Viga e laje.")
+    if not c.paralelo and largura is not None:
         limite = (largura - c.diametro) / 2
         if limite < 0:
             raise ValueError("A abertura na meia altura é menor que o diâmetro do fuste.")
@@ -234,7 +261,9 @@ def geometria_perpendicular(c):
     if desvio is not None:
         for face, abertura in (("fundo", fundo), ("topo", topo)):
             if abertura is not None:
-                folgas[face] = (abertura - c.diametro)/2 - desvio
+                folgas[face] = (abertura - c.largura_fustes)/2 - desvio
+        if c.paralelo and largura is not None:
+            folgas["meia altura"] = (largura - c.largura_fustes)/2 - desvio
     return desvio, folgas
 
 
@@ -254,9 +283,12 @@ def verifica(c):
         raise ValueError("O módulo considera momento positivo e cortante em módulo.")
     if any(v is not None and (not isfinite(v) or v <= 0) for v in (c.fundo_livre, c.topo_livre)):
         raise ValueError("Confira as aberturas livres da nervura, em mm.")
-    desvio_nervura, folgas_nervura = geometria_perpendicular(c)
     if c.pinos_linha not in (1, 2, 3):
         raise ValueError("O arranjo admite uma a três linhas transversais de pinos por estação.")
+    if not isfinite(c.afast_transv) or c.afast_transv < 0:
+        raise ValueError("Confira o afastamento transversal entre pinos.")
+    if c.eixos_projeto and (c.paralelo or not c.estacoes_reais):
+        raise ValueError("Para usar os eixos de projeto, informe a lista de estações em nervuras perpendiculares.")
     if not 0 <= c.nulo_esq < c.x_max < c.fim_positivo <= c.vao:
         raise ValueError('M máximo deve ficar entre os dois pontos de momento nulo, dentro do vão.')
     tc = c.altura_laje-c.hf
@@ -301,6 +333,7 @@ def verifica(c):
     intervalos = [x2-x1 for x1,x2 in zip(posicoes,posicoes[1:])]
     passo_min = min(intervalos, default=None)
     passo_max = max(intervalos, default=None)
+    desvio_nervura, folgas_nervura = geometria_nervura(c, passo_min if c.eixos_projeto else None)
     # Hipótese do modelo uniforme, não limite normativo para o recuo do apoio.
     # A mesma lista de posições deve dar o mesmo resultado, qualquer que seja a origem.
     recuos = (posicoes[0], c.vao-posicoes[-1])
@@ -314,14 +347,13 @@ def verifica(c):
         passo_fix = c.passo_fix_forma if c.fixacoes_adicionais else passo_max
         if passo_fix is not None and (not isfinite(passo_fix) or passo_fix <= 0):
             raise ValueError("Informe o maior intervalo efetivo entre as fixações da fôrma, em mm.")
-    if c.estacoes_reais and not c.paralelo:
-        if any(abs((x-c.primeira)/c.passo-round((x-c.primeira)/c.passo))*c.passo>.1 for x in posicoes):
-            raise ValueError("Há estações fora da malha de nervuras adotada. Para arranjo irregular transversal, use o passo de uma nervura e uma primeira estação alinhada.")
+    if c.estacoes_reais and not c.paralelo and not c.eixos_projeto and fora_da_malha(posicoes, c.primeira, c.passo):
+        raise ValueError("Há estações fora da malha de nervuras adotada. Confira o primeiro eixo e o passo ou selecione as coordenadas de projeto em Conectores e registre o detalhe de montagem.")
     ne = contar(posicoes,c.nulo_esq,c.x_max,c.pinos_linha)
     nd = contar(posicoes,c.x_max,c.fim_positivo,c.pinos_linha)
     n = min(ne, nd)
     fyd = c.fy/GA
-    tensao_bloco = 0.85*min(1, (40/c.fck)**(1/3))*c.fck/GC
+    tensao_bloco = tensao_bloco_concreto(c.fck)
     fhd = min(p.area*fyd, tensao_bloco*b*tc)
     comp = min(n*q, fhd)
     eta = comp/fhd
@@ -356,12 +388,19 @@ def verifica(c):
         checks.append(("Ocupação transversal pelos fustes", (c.pinos_linha-1)*c.afast_transv+c.diametro,
                        p.bf, "mm", "Geometria da mesa"))
     if c.paralelo:
-        ocupacao = (c.pinos_linha-1)*c.afast_transv+c.diametro
+        ocupacao = c.largura_fustes + 2*(desvio_nervura or 0.)
         if c.fundo_livre is not None:
             checks.append(("Ocupação no fundo da nervura", ocupacao, c.fundo_livre,
                            "mm", "Geometria da nervura"))
-        if c.topo_livre is not None and (c.fundo_livre is None or c.topo_livre < c.fundo_livre):
+        if c.topo_livre is not None:
             checks.append(("Ocupação no topo da nervura", ocupacao, c.topo_livre,
+                           "mm", "Geometria da nervura"))
+            if c.fundo_livre is not None:
+                limite_bf = min(c.topo_livre, (c.fundo_livre+c.topo_livre)/2)
+                checks.append(("Compatibilidade de bF com o trapézio", c.bf_nervura, limite_bf,
+                               "mm", "Geometria da nervura / L.2.6"))
+        if c.largura_mh_real is not None and (c.fundo_livre is None or c.topo_livre is None):
+            checks.append(("Ocupação em hF/2 da nervura", ocupacao, c.largura_mh_real,
                            "mm", "Geometria da nervura"))
     elif folgas_nervura:
         for face in folgas_nervura:
@@ -384,6 +423,14 @@ def verifica(c):
                 checks=checks)
 
 
+def quantidade_secao(n, momento, maximo, mrd_fla):
+    """L.4.3.1. Teto exato dos valores decimais, sem tolerância sobre a demanda."""
+    if momento <= mrd_fla:
+        return 0
+    mi, msd, ma = (Fraction(str(v)) for v in (momento, maximo, mrd_fla))
+    return ceil(n * (mi - ma) / (msd - ma))
+
+
 def secao_critica(c, r, x, momento, mrd_fla):
     """L.4.3.1. Distribuição de conectores em trechos com força concentrada."""
     if not c.nulo_esq < x < c.fim_positivo or momento < 0 or momento > c.msd or mrd_fla <= 0:
@@ -393,7 +440,7 @@ def secao_critica(c, r, x, momento, mrd_fla):
     lado_esquerdo = x < c.x_max
     n = r["ne"] if lado_esquerdo else r["nd"]
     disponiveis = sum(c.nulo_esq+1e-7 < pos < x-1e-7 if lado_esquerdo else x+1e-7 < pos < c.fim_positivo-1e-7 for pos in r["posicoes"])*c.pinos_linha
-    exigidos = 0 if momento <= mrd_fla else ceil(n*(momento-mrd_fla)/(c.msd-mrd_fla))
+    exigidos = quantidade_secao(n, momento, c.msd, mrd_fla)
     return exigidos, disponiveis
 
 

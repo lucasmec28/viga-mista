@@ -6,7 +6,7 @@ from ajudas import ajuda_campo
 from fechamento import ESTUDO, MODO
 from catalogos import BITOLAS, DECKS, MODOS_BF, PINOS
 
-VERSAO = "0.8.3"
+VERSAO = "0.8.4"
 FORMATO = "lro.viga-mista/1"
 LIMITE = 8_000_000
 
@@ -91,6 +91,11 @@ def ler_caso(conteudo):
         avisos.append("Caso anterior aberto em Estudo para manter as hipóteses de interação. Selecione Fechamento para exigir interação completa e registrar as verificações complementares.")
     if dados.get("versão") != VERSAO:
         campos.setdefault("perfil/especificacao","")
+        if campos.get("Conferir flecha relativa obtida no Robot"):
+            campos.setdefault("flecha/parcela","Total")
+            if dados.get("versão") in ("0.8.2","0.8.3"):
+                avisos.append("Flecha • confira o limite e a parcela de deslocamento no projeto original. "
+                              "Ao alternar os critérios, a versão anterior podia gravar outro limite ou divisor.")
         if dados.get("versão") == "0.8.2":
             avisos.append("Caso 0.8.2 • se você trocou a unidade antes de salvar, confira os momentos com o modelo original. O arquivo antigo pode ter gravado valores iniciais no lugar dos informados.")
         if "borda/aba_laco" in campos and "borda/diam_laco" not in campos:
@@ -99,7 +104,7 @@ def ler_caso(conteudo):
             campos["borda/diam_laco"] = campos["borda/aba_laco"] = None
             texto = f" A cota vertical anterior era {anterior} mm." if anterior is not None else ""
             avisos.append("Laço de borda • informe o diâmetro da barra e a distância do topo do stud até a face superior da barra."+texto)
-    if dados.get("versão") not in ("0.8.2", VERSAO):
+    if dados.get("versão") not in ("0.8.2", "0.8.3", VERSAO):
         if campos.get("Nervuras em relação à viga") == "Paralelas":
             campos.setdefault("solda/calcular",False)
         if campos.get("Conferir flecha relativa obtida no Robot") and "Limite aplicável à flecha verificada (mm)" in campos:
@@ -244,6 +249,18 @@ class Formulario:
                     (min_value is None or v>=min_value) and (max_value is None or v<=max_value))
         return self._campo("number_input",label,value,valida,min_value=min_value,max_value=max_value,**kw)
 
+    def limpar_leitura_anterior(self, base):
+        """Descarta a ordenada de outra seção, preservando uma edição simultânea."""
+        cache = self.st.session_state.get(f"momentos/{self.revisao}", {})
+        if base not in cache:
+            return False
+        chave, _, valor, _ = cache[base]
+        if valor is None or self.st.session_state.get(chave, valor) != valor:
+            return False
+        self.st.session_state[chave] = None
+        del cache[base]
+        return True
+
     def momento(self, rotulo, base, unidade, conv, *, padrao=None, minimo=None, maximo=None, casas=3):
         """O campo e o JSON usam a unidade exibida. O cálculo sempre recebe kN·m."""
         # A revisão isola o caso em edição de qualquer tentativa de importação.
@@ -284,9 +301,10 @@ class Formulario:
         for base in list(cache):
             if base + self.valores["Unidade dos momentos"] not in self.momentos_knm:
                 del cache[base]
-        # Uma opção ocultada não pode reativar, mais tarde, a entrada de um
-        # perfil ou trecho anterior do JSON. O fator do kgf é só de apresentação.
-        iniciais = {k: v for k, v in self.iniciais.items() if k in self.valores}
+        # O JSON inicializa os widgets uma única vez. Depois disso, uma troca
+        # de vínculo pode mudar as opções válidas. Só o fator de apresentação
+        # do kgf deve ser lembrado enquanto a respectiva unidade estiver oculta.
+        iniciais = {}
         fator = "Conversão de 1 kgf para N"
         if fator in self.valores or fator in self.iniciais:
             iniciais[fator] = self.valores.get(fator, self.iniciais.get(fator))
