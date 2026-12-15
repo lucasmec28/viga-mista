@@ -77,6 +77,9 @@ class Arquivos(unittest.TestCase):
         app.button[0].click().run()
         self.assertFalse(app.exception)
         self.assertTrue(app.warning)
+        self.assertFalse(app.metric)
+        next(v for v in app.number_input if v.label.startswith("Largura livre da nervura na meia altura")).set_value(137.).run()
+        self.assertFalse(app.exception)
         self.assertEqual(app.metric[0].value,"607,7 kN·m")
         for invalido in [b"{}",b"[]",b'{"formato":"lro.viga-mista/1","formulario":{"t":NaN}}']:
             with self.assertRaises(ValueError):

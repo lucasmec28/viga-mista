@@ -20,6 +20,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Table, TableStyle, Image, Spacer
 
 from arquivos import VERSAO
+from fechamento import situacao
 from calculo import E
 from equacoes import (desenvolvimento, inserir_formula, inserir_criterio, utilizacao,
                        criterio_governante_viga, costura_calculada, nome_criterio_elu, pico_flexao_lote)
@@ -75,7 +76,7 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
     governante=criterio_governante_viga(checks)
     falhas=[l for l in checks if l[1]>l[2]+1e-9]
     pendentes = [*meta.get("pendente", []), *meta.get("verificacoes_externas_pendentes", [])]
-    status="REPROVADO" if falhas else ("PENDENTE" if pendentes else "ATENDE")
+    status=situacao(checks, pendentes, ())
     fonte="ABNT NBR 8800:2024 com Errata 1:2025"
     blocos=[("titulo","Memória de cálculo de viga mista"),
             ("p",f"{meta['viga']}  |  {nivel}  |  {fonte}"),
@@ -87,8 +88,14 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
               ["Aço do perfil",f"fy = {num(c.fy,0)} MPa  ·  A = {num(p.area/100)} cm²  ·  Ia = {num(p.inercia/1e4,1)} cm⁴"],
               ["Laje e concreto",f"{meta['deck']}  ·  fck = {num(c.fck,0)} MPa  ·  Ec = {num(c.ec,0)} MPa"],
               ["Conexão",f"{meta['pino']}  ·  fu = {num(c.fu_pino,0)} MPa  ·  {r['ne']} + {r['nd']} pinos nos trechos  ·  η = {num(100*r['eta'],1)}%"],
+              ["Total instalado",f"{len(r['posicoes'])} estações × {c.pinos_linha} pino(s) por estação = {r['n_total']} pinos instalados."],
               ["Esforços de cálculo",f"MSd = {num(c.msd)} kN·m em x = {num(c.x_max,0)} mm  ·  |VSd| = {num(c.vsd)} kN"],
               ["Construção","Escorada conforme L.1.1.2 g" if c.escorada else "Aço solicitado antes da cura"]]
+    especificacao = meta.get("formulario",{}).get("perfil/especificacao","").strip()
+    if especificacao:
+        entradas.insert(1,["Especificação do aço do perfil",especificacao])
+    if meta.get("alertas_pre_cura"):
+        entradas.append(["Conciliação da pré-cura • L.1.1.2 g e L.2.3.2", " ".join(meta["alertas_pre_cura"])])
     if meta.get("vinculo"):
         entradas.append(["Vínculos finais",meta["vinculo"]])
     if c.nulo_dir is not None:
@@ -126,7 +133,7 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
                                 ("cobr_eixo","eixo da armadura desde o topo","mm"),("cdist","Cdist",""),
                                 ("lam","esbeltez reduzida",""),("chi","fator de redução",""),
                                 ("pinos","studs disponíveis",""),("exigidos","studs requeridos",""),
-                                ("mrd","MRd","kN·m")]:
+                                ("teto_aco","Teto da seção de aço","kN·m"),("mrd","MRd","kN·m")]:
             if chave in t:
                 texto.append(f"{rotulo} = {num(t[chave])} {un}".rstrip())
         if "ineg" in t:
@@ -148,10 +155,32 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
         blocos.extend([("h","Verificações e dados pendentes"),*(("p",v) for v in pendentes)])
     for fase,v in meta.get("confirmacoes_els",{}).items():
         entradas.append(["Origem da flecha • "+fase,v["referencia"]])
-    if meta.get("borda"):
-        b=meta["borda"]
-        if b.get("referencia"):
-            entradas.append(["Detalhamento de borda",b["referencia"]])
+    b = meta.get("borda") or {}
+    if b.get("distancia_mm") is not None:
+        entradas.append(["Distância à borda",f"Eixo do stud extremo até a borda livre · {num(b['distancia_mm'])} mm."])
+    if b.get("referencia"):
+        entradas.append(["Detalhamento de borda",b["referencia"]])
+    laco = b.get("laco")
+    if laco or costura_calculada(checks):
+        origem = ("Nervuras paralelas." if c.paralelo else
+                  "Largura real em hF/2 desconhecida. Adotado o maior Rp possível." if r["emh_max"] is None
+                  else f"Maior folga nos dois sentidos de cisalhamento em hF/2 = {num(r['emh_max'])} mm.")
+        entradas.append(["QRd por sentido • L.4.2.1.3",
+            f"Interação com QRd = {num(r['q'])} kN. Para a demanda na armadura, "
+            f"Rp = {num(r['rp_max'])} e QRd máximo = {num(r['q_max'])} kN por pino. "+origem])
+    if laco:
+        texto = (f"{laco['pinos']} pino(s) por laço. TSd = 0,5 × {laco['pinos']} × {num(laco['QRd_max_kN'])} "
+                 f"≈ {num(laco['TSd_kN'])} kN. Para fy = {num(laco['fy_MPa'])} MPa, "
+                 f"adotar ao menos {num(laco['area_sugerida_mm2'])} mm² efetivos para tração.")
+        if laco["area_mm2"] is not None:
+            texto += f" Área efetiva de {num(laco['area_mm2'])} mm² e TRd de {num(laco['TRd_kN'])} kN."
+        entradas.append(["Armadura em laço • L.1.3.7",texto])
+        if laco["face_inferior_acima_mesa_mm"] is not None:
+            texto = (f"Barra Ø{num(laco['diametro_mm'])} mm. A face superior está {num(laco['ate_face_superior_mm'])} mm "
+                     f"abaixo do topo do stud. Cota da face inferior em relação à mesa = {num(laco['face_inferior_acima_mesa_mm'])} mm.")
+            if laco["entra_na_nervura"]:
+                texto += " A barra entra na nervura. Conferir encaixe no corte executivo."
+            entradas.append(["Posição do laço",texto])
     if meta.get("criterio_bF"):
         entradas.append(["Nervura de concreto",f"bF adotada = {num(c.bf_nervura)} mm. {meta['criterio_bF']}"])
     if not c.paralelo:
@@ -160,7 +189,12 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
         if pos.get("w") is not None:
             origem = "largura conservadora do fundo" if pos.get("largura_conservadora") else "largura a meia altura"
             valor+=f" · {origem} = {num(pos['w'])} mm · desvio do centro = {num(pos['eixo'])} mm"
+        elif c.largura_mh_real is not None and r.get("desvio_nervura") is not None:
+            valor+=f" · abertura em hF/2 = {num(c.largura_mh_real)} mm · desvio deduzido da menor folga = {num(r['desvio_nervura'])} mm"
         entradas.append(["Posição do stud",valor])
+        if r.get("folgas_nervura"):
+            texto=" e ".join(f"{num(folga)} mm no {face}" for face,folga in r["folgas_nervura"].items())
+            entradas.append(["Encaixe longitudinal do fuste",f"Folga de {texto}. Valores negativos indicam interferência com a fôrma. Conferir o espaço para a soldagem."])
     if meta.get("resultado_diagramas_els"):
         f = meta["resultado_diagramas_els"]
         entradas.append(["Origem dos diagramas ELS",meta["diagramas_ativos_els"]["referencia"]])
@@ -203,9 +237,18 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
         blocos.append(("tbl",(["Verificação externa","Documento, revisão ou item"],
             [[v["titulo"],v["referencia"]] for v in meta["referencias_externas_registradas"]],[.37,.63])))
     if not costura_calculada(checks):
-        motivo=" A distribuição das estações é irregular." if meta.get("costura_externa") else ""
+        motivo=" A distribuição está fora da hipótese de malha uniforme." if meta.get("costura_externa") else ""
         blocos.append(("p","Armadura de costura • O aplicativo não calculou a resistência das superfícies d-d neste caso."
                        +motivo+" Verificar as superfícies aplicáveis e a ancoragem no detalhamento conforme L.1.3."))
+    elif (arm := meta.get("costura")) and (t := arm.get("governante")):
+        texto = (f"Costura d-d • maior fluxo entre {len(arm['trechos'])} trechos positivos, "
+                 f"em {t['combinacao']}, lado {t['lado']} do pico em x = {num(t['pico_mm'])} mm. "
+                 f"Intervalo de {num(t['inicio_mm'])} a {num(t['fim_mm'])} mm com {t['n']} pinos. "
+                 f"vSd = {num(t['vSd_kN_m'])} kN/m e vRd = {num(arm['vRd_kN_m'])} kN/m. "
+                 "A tabela por trecho consta no JSON. Demais planos, ancoragens e regiões negativas requerem verificação própria.")
+        if arm["q_demanda_kN"] > r["q"]+1e-9:
+            texto += f" A demanda usa o limite superior de {num(arm['q_demanda_kN'])} kN por pino, com força limitada a Fhd."
+        blocos.append(("p",texto))
     if meta.get("interacao_trechos"):
         linhas_interacao = [("Caso principal",t) for t in meta["interacao_trechos"]]
         if critico := meta.get("interacao_lote_critico"):

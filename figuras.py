@@ -215,28 +215,31 @@ def detalhe_deck(c,passo_nervuras,largura_mh=None,desvio=None):
     ax=fig.subplots()
     ax.axis("off")
     pitch=passo_nervuras
-    largura = c.bf_nervura if largura_mh is None else largura_mh
+    trapezio = (c.fundo_livre is not None and c.topo_livre is not None
+                and 0 < c.fundo_livre < pitch and 0 < c.topo_livre < pitch)
+    largura = (c.largura_mh_real or largura_mh or c.bf_nervura)
+    if trapezio:
+        largura = (c.fundo_livre + c.topo_livre)/2
     representavel=0 < largura < pitch
     meio=largura/2 if representavel else .36*pitch
     # O menor afastamento é desenhado à direita. No modo medido, a posição é ilustrativa.
     x_pino=0
     cotar_emh=False
-    if representavel and 0 <= c.emh <= meio-c.diametro/2:
+    if representavel and 0 <= c.emh <= meio-c.diametro/2 and (desvio is None or desvio < meio):
         x_pino=meio-c.diametro/2-c.emh if desvio is None else desvio
-        cotar_emh=True
+        cotar_emh=abs(meio-c.diametro/2-x_pino-c.emh)<1e-7
     alarg=max(0,min(.25*meio,(pitch/2-meio)*.7,meio-abs(x_pino)-c.diametro/2))
-    baixo,alto=meio-alarg,meio+alarg
-    esq,dir=-.84*pitch,.84*pitch
-    caminho=[]
-    for k in (-1,0,1):
-        centro=k*pitch
-        caminho.extend([(centro-alto,c.hf),(centro-baixo,0),(centro+baixo,0),(centro+alto,c.hf)])
-    # Recorta o desenho ao meio de duas nervuras adjacentes.
-    from numpy import interp
-    todos_x,todos_y=zip(*caminho)
-    corte=[(esq,interp(esq,todos_x,todos_y)),*((x,y) for x,y in caminho if esq<x<dir),(dir,interp(dir,todos_x,todos_y))]
+    baixo,alto=_meias_larguras(c) if trapezio else (meio-alarg,meio+alarg)
+    if not trapezio and c.fundo_livre and 0 < c.fundo_livre < pitch:
+        baixo = c.fundo_livre/2
+        alto = max(.01, min(pitch/2-.01, 2*meio-baixo))
+    esq,dir=-pitch,pitch
+    # Um polígono fechado também representa paredes inclinadas para dentro.
+    corte=[(esq,0),(esq+baixo,0),(esq+meio,c.hf/2),(esq+alto,c.hf),
+           (-alto,c.hf),(-meio,c.hf/2),(-baixo,0),(baixo,0),(meio,c.hf/2),
+           (alto,c.hf),(dir-alto,c.hf),(dir-meio,c.hf/2),(dir-baixo,0),(dir,0)]
     xs,ys=zip(*corte)
-    ax.fill_between(xs,ys,c.altura_laje,color=LAJE)
+    ax.add_patch(Polygon(corte+[(dir,c.altura_laje),(esq,c.altura_laje)],facecolor=LAJE))
     ax.plot(xs,ys,color=ACO,lw=2)
     ax.plot(xs,[c.altura_laje]*len(xs),color=TRACO,lw=1)
     ax.add_patch(Rectangle((-baixo,-c.hf*.14),2*baixo,c.hf*.14,color=ACO))
@@ -248,18 +251,25 @@ def detalhe_deck(c,passo_nervuras,largura_mh=None,desvio=None):
     cota_v(ax,esq-.04*pitch,c.hf,c.altura_laje,esq,"tc "+n(c.altura_laje-c.hf),"right")
     cota_v(ax,dir+.03*pitch,c.altura_pino,c.altura_laje,x_pino+.8*c.diametro,"cob. "+n(c.altura_laje-c.altura_pino))
     cota_v(ax,dir+.03*pitch,c.hf,c.altura_pino,x_pino+.8*c.diametro,"proj. "+n(c.altura_pino-c.hf))
-    cota_v(ax,.33*pitch,0,c.altura_pino,x_pino+.8*c.diametro,"stud "+n(c.altura_pino))
+    cota_v(ax,.55*pitch,0,c.altura_pino,x_pino+.8*c.diametro,"stud "+n(c.altura_pino))
     if representavel:
-        rotulo = "Larg. adotada hF/2" if largura_mh is not None and largura_mh!=c.bf_nervura else "bF adotada"
-        cota_h(ax,-meio,meio,-.115*pitch,c.hf/2,rotulo+" "+n(largura))
+        rotulo = "Abertura em hF/2" if trapezio or c.largura_mh_real is not None else "Larg. adotada hF/2"
+        cota_h(ax,-meio,meio,-.115*pitch,c.hf/2,rotulo+" = "+n(largura))
     else:
         ax.text(0,-.13*pitch,"Conferir a largura da nervura em relação ao passo",ha="center",color=PINO,fontsize=9)
     if cotar_emh:
-        cota_h(ax,x_pino+c.diametro/2,meio,c.hf/2,c.hf/2,"eₘₕ "+n(c.emh))
+        borda = x_pino+c.diametro/2
+        cota_h(ax,borda,meio,c.hf/2,c.hf/2,"")
+        ax.annotate("eₘₕ "+n(c.emh),((borda+meio)/2,c.hf/2),xytext=(.59*pitch,.23*c.hf),
+                    fontsize=8,color=TEXTO,va="center",ha="left",
+                    bbox=dict(facecolor="white",alpha=.96,edgecolor="none",pad=.7),
+                    arrowprops=dict(arrowstyle="-",color=TEXTO,lw=.8))
     else:
         ax.text(0,max(c.hf,c.altura_laje,c.altura_pino)+.06*pitch,"eₘₕ informado: "+n(c.emh)+" mm · conferir posição no corte",ha="center",color=PINO,fontsize=8)
     ax.annotate(f"Ø{c.diametro:g}",(x_pino-c.diametro/2,c.altura_pino*.66),xytext=(-26,13),
                 textcoords="offset points",fontsize=9,color=PINO,ha="right",
                 arrowprops=dict(arrowstyle="->",color=PINO,lw=.8))
-    fig.text(.02,.012,f"Cotas em mm. Passo das nervuras {n(pitch)} mm. A inclinação da chapa é esquemática.",size=8,color=TEXTO)
+    detalhe = (f"Fundo {n(c.fundo_livre)} mm · topo {n(c.topo_livre)} mm. Paredes retas e simétricas."
+               if trapezio else "Inclinação da chapa esquemática. Confira o corte de projeto.")
+    fig.text(.02,.012,f"Cotas em mm. Passo das nervuras {n(pitch)} mm. "+detalhe,size=8,color=TEXTO)
     return png(fig)

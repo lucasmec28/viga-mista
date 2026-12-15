@@ -110,6 +110,7 @@ class InterfaceFechamento(unittest.TestCase):
         def w(a,t,p): return next(x for x in getattr(a,t) if x.label.startswith(p))
         with patch("streamlit.delta_generator.DeltaGenerator.download_button",return_value=False) as out:
             a=AppTest.from_file(str(path),default_timeout=35).run()
+            w(a,"text_input","Especificação do aço").set_value("Perfil do ensaio / R01")
             w(a,"radio","Nervuras em relação").set_value("Paralelas")
             w(a,"selectbox","A envoltória tem").select("Não")
             w(a,"checkbox","Confirmei que não há").check()

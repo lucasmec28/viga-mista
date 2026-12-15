@@ -175,6 +175,10 @@ def confirmar_diagramas(base, atual, campos, vao, perfil, faltas, numero):
                 registro.update(assinatura=sig, referencia=referencia, estado="confirmado")
                 confirmado = registro
                 resultado = integrar_diagramas(fases, vao)
+                if "aco" in fases:
+                    # O CSV tem momentos lineares por trecho. Seus extremos são as ordenadas de ponta.
+                    valores = [m for _, _, mi, mf, _ in fases["aco"] for m in (mi, mf)]
+                    resultado["extremos_pre_cura_kNm"] = [min(valores), max(valores)]
                 st.caption("Diagramas confirmados: " + referencia)
             else:
                 st.caption("CSV pendente de confirmação. O JSON salvará este diagrama sem aprová-lo.")

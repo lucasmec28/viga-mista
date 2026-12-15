@@ -1,7 +1,7 @@
 """Resistência do perfil isolado e da seção fissurada. Comprimentos em mm, momentos em kN·m."""
 from math import ceil, isfinite, pi, sqrt
 
-from calculo import E, GA
+from calculo import E, GA, validar_fy_perfil
 from propriedades_gerdau import TORSOES
 
 G = 77_000.0
@@ -34,18 +34,40 @@ def propriedades(p, nome):
             (2*p.bf*p.tf**3+p.hw*p.tw**3)/3, p.bf**3*p.tf*(p.d-p.tf)**2/24)
 
 
+def limite_fla(p, nome, fy):
+    """Teto em kN·m. Só é Ma,Rd automático para seção simétrica com alma compacta."""
+    validar_fy_perfil(fy)
+    if p.bf == p.bi and p.tf == p.ti:
+        zx = propriedades(p, nome)[0]
+    else:
+        # Perfil soldado. Integral de |y - ypl| dA pela divisão da área em duas metades.
+        falta = p.area/2
+        y = 0.
+        for b, h in ((p.bi, p.ti), (p.tw, p.hw), (p.bf, p.tf)):
+            if falta <= b*h:
+                y += falta/b
+                break
+            falta -= b*h
+            y += h
+        zx = 0.
+        for b, inf, sup in ((p.bi, 0., p.ti), (p.tw, p.ti, p.d-p.tf), (p.bf, p.d-p.tf, p.d)):
+            zx += b*((sup-y)*abs(sup-y)-(inf-y)*abs(inf-y))/2
+    wmin = p.inercia/max(p.yc, p.d-p.yc)
+    return min(zx, 1.5*wmin)*fy/(GA*1e6)
+
+
 def resistencia_aco(p, nome, fy, metodo, *, lb=None, cb=1.0, c2=0.0, zg=0.0, mcr=None, mrd=None, m1=None, m2=None, mcl=None):
     """FLT pela alternativa de D.2.1. O termo de altura de carga segue NCCI SN003b, k=kw=1."""
     p.validar()
+    validar_fy_perfil(fy)
     if metodo == EXTERNO:
         positivo(mrd,"MRd do perfil")
-        teto = 1.5*p.inercia/max(p.yc,p.d-p.yc)*fy/(GA*1e6)
-        if p.bf==p.bi and p.tf==p.ti:
-            zx,_,_,_ = propriedades(p,nome)
-            teto = min(teto,zx*fy/(GA*1e6))
-        if mrd > teto+.005:
-            raise ValueError(f"MRd informado supera o limite da seção de aço ({teto:.2f} kN·m). Confira unidades, perfil e hipótese.")
-        return dict(metodo=metodo, mrd=mrd)
+        teto = limite_fla(p,nome,fy)
+        if mrd > teto+1e-9:
+            valor = f"{teto:.3f}".replace(".", ",")
+            raise ValueError(f"MRd informado supera o limite da seção de aço ({valor} kN·m). "
+                             "Confira a plastificação, 1,5 Wmín fy/γa1 e as instabilidades na verificação de projeto (5.4.2 e Anexo D).")
+        return dict(metodo=metodo, mrd=mrd, teto_aco=teto)
     zx, iy, it, cw = propriedades(p, nome)
     if p.bf/(2*p.tf) > .38*sqrt(E/fy) or p.h_plana/p.tw > 3.76*sqrt(E/fy):
         raise ValueError("Mesa ou alma fora do domínio compacto do cálculo automático. Use o MRd de projeto incluindo FLM, FLA e FLT.")
@@ -62,6 +84,11 @@ def resistencia_aco(p, nome, fy, metodo, *, lb=None, cb=1.0, c2=0.0, zg=0.0, mcr
                 dados.update(m1=m1,m2=m2,mcl=mcl)
             positivo(lb,"Lb do trecho")
             positivo(cb,"fator do diagrama de momentos")
+            # Rm = 1. Com 0 ≤ MA, MB, MC ≤ Mmáx, a expressão de 5.4.2.3 a dá 1 ≤ Cb ≤ 5.
+            # Não aplicar essa faixa ao C1 de SN003b ou ao Cb calculado por 5.4.2.4 a.
+            if metodo == CENTRO and not 1 <= cb <= 5:
+                raise ValueError("Cb fora da faixa de 1 a 5 em 5.4.2.3 a para este perfil de mesas iguais. "
+                                 "Confira os momentos a 1/4, 1/2 e 3/4 de Lb e o máximo do mesmo trecho.")
             if metodo in (CENTRO,TRACIONADA):
                 c2 = zg = 0.0
             if not all(isfinite(v) and v >= 0 for v in (c2,zg)):
@@ -101,6 +128,7 @@ def secao_fissurada(c, area, cobr_eixo, es=ES_ARMADURA):
 
 def negativo_misto(c, r, nome, lado, area, fys, cobr_eixo, metodo, *, cdist=None, mcr=None):
     """L.2.4/L.2.5. Perfil duplamente simétrico, LNP dentro da alma plana."""
+    validar_fy_perfil(c.fy)
     p = c.perfil
     zx, _, _, _ = propriedades(p, nome)
     secao = secao_fissurada(c, area, cobr_eixo)

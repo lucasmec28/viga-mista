@@ -1,5 +1,7 @@
 """Viga de alma cheia com região de momento positivo. Unidades internas: N, mm, MPa."""
 from dataclasses import dataclass
+from decimal import Decimal
+from functools import lru_cache
 from math import ceil, floor, isfinite, pi, sqrt
 
 from interacao import contar, por_lado
@@ -115,6 +117,9 @@ class Caso:
     fixacoes_adicionais: bool = False
     fundo_livre: float | None = None
     topo_livre: float | None = None
+    largura_mh_real: float | None = None  # cota da seção, independente da largura conservadora
+    desvio_stud: float | None = None  # em módulo. No modo medido, deduzido de e_mh
+    passo_nervuras: float | None = None  # uma nervura, mesmo com estações salteadas
 
     @property
     def base_largura(self):
@@ -172,7 +177,69 @@ def momento_plastico(p, fyd, compressao, bloco, altura_laje):
     return (fyd*(p.area*(p.d-p.yc)-2*primeiro_momento)+compressao*(altura_laje-bloco/2))/1e6
 
 
+@lru_cache(maxsize=32)
+def estacoes_automaticas(vao, primeira, passo):
+    """Pontos do arranjo dentro do vão aberto, usando as cotas decimais digitadas."""
+    fim, inicio, intervalo = (Decimal(str(valor)) for valor in (vao, primeira, passo))
+    if not 0 < inicio < fim or intervalo <= 0 or inicio + 5000*intervalo < fim:
+        raise ValueError("Confira a primeira estação, o passo e o limite de 5.000 estações.")
+    # Construir a lista uma única vez por geometria, inclusive nos lotes de combinações.
+    n, resto = divmod(fim-inicio, intervalo)
+    quantidade = int(n) + int(resto != 0)
+    return tuple(float(inicio + i*intervalo) for i in range(quantidade))
+
+
+def validar_fy_perfil(fy):
+    """Domínio do aço estrutural. As barras de armadura têm requisitos próprios."""
+    if fy is None or not isfinite(fy) or not 0 < fy <= 450:
+        raise ValueError("O fy nominal do perfil deve ser positivo e no máximo 450 MPa "
+                         "(NBR 8800:2024, 4.6.2.2.1 a 4.6.2.2.3). Confira a especificação e a espessura do aço.")
+
+
+def geometria_perpendicular(c):
+    """Nervura simétrica. A largura da estação transversal não ocupa o corte longitudinal."""
+    if c.paralelo:
+        return None, {}
+    fundo, topo, largura = c.fundo_livre, c.topo_livre, c.largura_mh_real
+    desvio = c.desvio_stud
+    if largura is not None and (not isfinite(largura) or largura <= 0):
+        raise ValueError("Confira a largura livre em hF/2.")
+    if desvio is not None and (not isfinite(desvio) or desvio < 0):
+        raise ValueError("Informe o desvio do stud em módulo.")
+    if not isfinite(c.emh) or c.emh < 0:
+        raise ValueError("Confira a menor folga do stud em hF/2.")
+    if c.passo_nervuras is not None:
+        cotas = (c.bf_nervura, fundo, topo, largura)
+        if (not isfinite(c.passo_nervuras) or c.passo_nervuras <= 0
+                or any(v is not None and v >= c.passo_nervuras for v in cotas)):
+            raise ValueError("As aberturas da nervura devem ser menores que o passo entre duas nervuras do modelo selecionado.")
+    if fundo is not None and topo is not None:
+        media = (fundo + topo) / 2
+        if largura is not None and abs(largura - media) > 1e-7:
+            raise ValueError("Em um trapézio de paredes retas, a largura em hF/2 deve ser a média do fundo e do topo. Use a largura de referência ou reveja o corte.")
+        largura = media
+    if topo is not None and c.bf_nervura > topo + 1e-7:
+        raise ValueError("A largura bF não pode superar a abertura livre no topo da nervura.")
+    if largura is not None:
+        if fundo is not None and topo is not None and c.bf_nervura > largura + 1e-7:
+            raise ValueError("A largura bF supera a abertura em hF/2 no corte adotado. Confira a geometria da nervura em Viga e laje.")
+        limite = (largura - c.diametro) / 2
+        if limite < 0:
+            raise ValueError("A abertura na meia altura é menor que o diâmetro do fuste.")
+        if c.emh + (desvio or 0) > limite + 1e-9:
+            raise ValueError("A menor folga eₘₕ é incompatível com o fuste e a abertura em hF/2. Confira o corte e os dois sentidos de cisalhamento.")
+        if desvio is None:
+            desvio = max(0., limite - c.emh)
+    folgas = {}
+    if desvio is not None:
+        for face, abertura in (("fundo", fundo), ("topo", topo)):
+            if abertura is not None:
+                folgas[face] = (abertura - c.diametro)/2 - desvio
+    return desvio, folgas
+
+
 def verifica(c):
+    validar_fy_perfil(c.fy)
     p = c.perfil
     p.validar()
     if p.bi*p.ti > 3*p.bf*p.tf:
@@ -187,12 +254,15 @@ def verifica(c):
         raise ValueError("O módulo considera momento positivo e cortante em módulo.")
     if any(v is not None and (not isfinite(v) or v <= 0) for v in (c.fundo_livre, c.topo_livre)):
         raise ValueError("Confira as aberturas livres da nervura, em mm.")
+    desvio_nervura, folgas_nervura = geometria_perpendicular(c)
     if c.pinos_linha not in (1, 2, 3):
         raise ValueError("O arranjo admite uma a três linhas transversais de pinos por estação.")
     if not 0 <= c.nulo_esq < c.x_max < c.fim_positivo <= c.vao:
         raise ValueError('M máximo deve ficar entre os dois pontos de momento nulo, dentro do vão.')
     tc = c.altura_laje-c.hf
-    b = min(c.base_largura/8, c.largura_esq) + min(c.base_largura/8, c.largura_dir)
+    b_esq = min(c.base_largura/8, c.largura_esq)
+    b_dir = min(c.base_largura/8, c.largura_dir)
+    b = b_esq + b_dir
     if tc <= 0 or b <= 0:
         raise ValueError("Informe uma capa de concreto e uma largura colaborante positivas.")
     esbeltez = p.h_plana/p.tw
@@ -210,20 +280,35 @@ def verifica(c):
     qc = 0.5*area_pino*sqrt(c.fck*c.ec)/GCS
     qs = rg*rp*area_pino*c.fu_pino/GCS
     q = min(qc, qs)
-    n_estacoes = ceil((c.vao-c.primeira)/c.passo)
-    if n_estacoes > 5000:
-        raise ValueError("Confira o passo e o vão em milímetros.")
-    posicoes = list(c.estacoes_reais) if c.estacoes_reais else [
-        c.primeira+i*c.passo for i in range(n_estacoes) if c.primeira+i*c.passo < c.vao]
+    # L.4.2.1.3. A força resistente que mobiliza o laço e a costura
+    # pode ser maior no sentido oposto ao usado na interação.
+    emh_max = None
+    largura_real = getattr(c, "largura_mh_real", None)
+    desvio = getattr(c, "desvio_stud", None)
+    if c.fundo_livre is not None and c.topo_livre is not None:
+        largura_real = (c.fundo_livre + c.topo_livre)/2
+    if not c.paralelo and largura_real is not None:
+        livre = largura_real - c.diametro
+        emh_max = livre-c.emh if desvio is None else livre/2 + abs(desvio)
+    # Sem a largura real, o maior Rp possível envolve ambos os sentidos.
+    rp_max = 0.75 if emh_max is None or emh_max >= 50 else 0.60
+    qs_max = rg*rp_max*area_pino*c.fu_pino/GCS
+    q_max = min(qc, qs_max)
+    posicoes = list(c.estacoes_reais or estacoes_automaticas(c.vao,c.primeira,c.passo))
     if (not posicoes or len(posicoes)>5000 or not all(0 < x < c.vao for x in posicoes)
             or any(b-a<1e-7 for a,b in zip(posicoes,posicoes[1:]))):
         raise ValueError("Confira a sequência das estações dos conectores.")
     intervalos = [x2-x1 for x1,x2 in zip(posicoes,posicoes[1:])]
-    passo_min = min(intervalos) if intervalos else c.passo
-    passo_max = max(intervalos) if intervalos else c.passo
-    # A lista pode simplesmente ser outra forma de descrever a distribuição regular.
-    uniforme = not c.estacoes_reais or (len(intervalos) > 0 and passo_max-passo_min <= 1e-6
-        and max(posicoes[0], c.vao-posicoes[-1]) <= passo_max+1e-6)
+    passo_min = min(intervalos, default=None)
+    passo_max = max(intervalos, default=None)
+    # Hipótese do modelo uniforme, não limite normativo para o recuo do apoio.
+    # A mesma lista de posições deve dar o mesmo resultado, qualquer que seja a origem.
+    recuos = (posicoes[0], c.vao-posicoes[-1])
+    variavel = bool(intervalos) and passo_max-passo_min > 1e-6
+    recuo_maior = bool(intervalos) and max(recuos) > passo_max+1e-6
+    uniforme = bool(intervalos) and not variavel and not recuo_maior
+    malha = dict(uniforme=uniforme, passo_variavel=variavel, recuo_maior_que_passo=recuo_maior,
+                 recuo_esq_mm=recuos[0], recuo_dir_mm=recuos[1], passo_min_mm=passo_min, passo_max_mm=passo_max)
     passo_fix = None
     if not c.paralelo:
         passo_fix = c.passo_fix_forma if c.fixacoes_adicionais else passo_max
@@ -261,10 +346,11 @@ def verifica(c):
         ("Cobrimento sobre a cabeça", max(10, c.cob_req), c.altura_laje-c.altura_pino, "mm", "L.4.1 / L.4.4.3"),
         ("Altura instalada mínima", 4*c.diametro, c.altura_pino, "mm", "L.4.1"),
         ("Altura instalada × comprimento comercial", c.altura_pino, c.comprimento_comercial, "mm", "Geometria"),
-        ("Espaçamento longitudinal mínimo", 4*c.diametro, passo_min, "mm", "L.4.3.4"),
-        ("Espaçamento longitudinal máximo", passo_max, min(8*c.altura_laje, float('inf') if c.paralelo else 915),
-         "mm", "L.4.3.3"),
     ]
+    if intervalos:
+        checks.append(("Espaçamento longitudinal mínimo", 4*c.diametro, passo_min, "mm", "L.4.3.4"))
+        checks.append(("Espaçamento longitudinal máximo", passo_max,
+                       min(8*c.altura_laje, float('inf') if c.paralelo else 915), "mm", "L.4.3.3"))
     if c.pinos_linha > 1:
         checks.append(("Espaçamento transversal mínimo", 4*c.diametro, c.afast_transv, "mm", "L.4.3.4"))
         checks.append(("Ocupação transversal pelos fustes", (c.pinos_linha-1)*c.afast_transv+c.diametro,
@@ -277,11 +363,19 @@ def verifica(c):
         if c.topo_livre is not None and (c.fundo_livre is None or c.topo_livre < c.fundo_livre):
             checks.append(("Ocupação no topo da nervura", ocupacao, c.topo_livre,
                            "mm", "Geometria da nervura"))
+    elif folgas_nervura:
+        for face in folgas_nervura:
+            abertura = c.fundo_livre if face == "fundo" else c.topo_livre
+            checks.append(("Fuste na nervura • "+face, c.diametro+2*desvio_nervura, abertura,
+                           "mm", "Geometria / L.4.1"))
     if not c.sobre_alma or c.pinos_linha > 1:
         checks.append(("Diâmetro × espessura da mesa", c.diametro, 2.5*p.tf, "mm", "L.4.4.1"))
     if passo_fix is not None:
         checks.append(("Fixações da fôrma contra arrancamento", passo_fix, 450, "mm", "L.2.6.2 b"))
     return dict(b=b, tc=tc, q=q/1000, qc=qc/1000, qs=qs/1000, rg=rg, rp=rp, ne=ne, nd=nd,
+                b_esq=b_esq, b_dir=b_dir, malha=malha,
+                emh_max=emh_max, rp_max=rp_max, qs_max=qs_max/1000, q_max=q_max/1000,
+                desvio_nervura=desvio_nervura, folgas_nervura=folgas_nervura,
                 malha_uniforme=uniforme, passo_min=passo_min, passo_max=passo_max, passo_fix_forma=passo_fix,
                 n_total=len(posicoes)*c.pinos_linha, posicoes=posicoes, fhd=fhd/1000,
                 n_integral=ceil(fhd/q), eta=eta, eta_min=eta_min, eta_requerida=eta_requerida, bloco=bloco, mrd=mrd, vrd=vrd,
@@ -303,21 +397,19 @@ def secao_critica(c, r, x, momento, mrd_fla):
     return exigidos, disponiveis
 
 
-def costura_transversal(c, r, at_metro, fys, densidade):
-    """Limite conservador na seção d-d (duas superfícies). Resultados em N/mm = kN/m."""
+def envoltoria_costura(c, r, at_metro, fys, densidade, lote=()):
+    """L.1.3.4–6, planos d-d. Armadura constante, duas faces e apenas regiões positivas.
+
+    Calcula o fluxo em cada lado do pico com as larguras, os pinos e a força de
+    interação completa da própria região. A resistência da laje por metro é comum.
+    """
     if not r["malha_uniforme"]:
-        raise ValueError("Costura numérica não abrange passo variável. Verifique a distribuição local e as superfícies aplicáveis externamente.")
+        raise ValueError("Costura numérica exige malha uniforme até os apoios. Verifique externamente o fluxo local e as superfícies aplicáveis.")
     if c.paralelo or min(c.largura_esq,c.largura_dir) <= 0:
         raise ValueError("A verificação d-d implementada exige viga interna com nervuras transversais.")
     if not 2000 <= densidade <= 2800 or at_metro < 0 or fys <= 0:
         raise ValueError("Confira a massa específica do concreto e os dados da armadura.")
     tc = r["tc"]
-    larguras = [min(c.base_largura/8,v) for v in (c.largura_esq,c.largura_dir)]
-    assimetria = 2*max(larguras)/sum(larguras)
-    fluxo = []
-    for n, dist in [(r["ne"],c.x_max-c.nulo_esq),(r["nd"],c.fim_positivo-c.x_max)]:
-        transferida = min(n*r["q"],r["fhd"])*1000
-        fluxo.append(assimetria*transferida/dist)
     eta_dens = 0.3+0.7*min(densidade,2400)/2400
     eta_c = min(1,(40/c.fck)**(1/3))
     # A favor da segurança, adota hef >= tc, despreza AF, Along e o crédito de Ablc.
@@ -325,8 +417,39 @@ def costura_transversal(c, r, at_metro, fys, densidade):
     concreto = 0.6*eta_dens*acv_s*0.21*c.fck**(2/3)/GC
     limite = 0.2*eta_dens*acv_s*eta_c*c.fck/GC
     resistente = min(concreto + 2*at_metro/1000*fys/1.15, limite)
-    return [("Costura • seção d-d • fluxo longitudinal",max(fluxo),resistente,"kN/m","L.1.3.4–5"),
-            ("Costura mínima em cada plano d-d",0.001*tc*1000,at_metro,"mm²/m","L.1.3.6")]
+
+    principal = [dict(combinacao="Caso principal", pico_mm=c.x_max, fhd_kN=r["fhd"],
+                      b_esq_mm=r["b_esq"], b_dir_mm=r["b_dir"], **t) for t in r["interacao_trechos"]]
+    # O sentido desfavorável para a demanda pode diferir do que limita a interação.
+    q_demanda = r.get("q_max", r["q"])
+    trechos = []
+    for t in principal + list(lote):
+        be, bd = t["b_esq_mm"], t["b_dir_mm"]
+        assimetria = 2*max(be,bd)/(be+bd)
+        lm = t["fim_mm"]-t["inicio_mm"]
+        forca = min(t["n"]*q_demanda, t["fhd_kN"])
+        fluxo = 1000*assimetria*forca/lm
+        trechos.append(dict(combinacao=t["combinacao"], pico_mm=t["pico_mm"], lado=t["lado"],
+                            inicio_mm=t["inicio_mm"], fim_mm=t["fim_mm"], n=t["n"],
+                            b_esq_mm=be, b_dir_mm=bd, fhd_kN=t["fhd_kN"], forca_kN=forca,
+                            vSd_kN_m=fluxo, atende_fluxo=fluxo<=resistente+1e-9))
+    critico = max(trechos, key=lambda t:t["vSd_kN_m"])
+    demanda = critico["vSd_kN_m"]
+    minimo = 0.001*tc*1000
+    necessaria = (max(minimo, (demanda-concreto)*1000*1.15/(2*fys))
+                  if demanda <= limite+1e-9 else None)
+    checks = [("Costura • seção d-d • fluxo longitudinal",demanda,resistente,"kN/m","L.1.3.4–5"),
+              ("Costura mínima em cada plano d-d",minimo,at_metro,"mm²/m","L.1.3.6")]
+    dados = dict(At_mm2_m=at_metro, fy_MPa=fys, densidade_kg_m3=densidade, trechos=trechos,
+                 governante=critico, q_demanda_kN=q_demanda, vRd_kN_m=resistente,
+                 vRd_limite_kN_m=limite, At_necessaria_mm2_m=necessaria)
+    return checks, dados
+
+
+def costura_transversal(c, r, at_metro, fys, densidade, lote=()):
+    """Verificações da envoltória em N/mm = kN/m e mm²/m."""
+    return envoltoria_costura(c, r, at_metro, fys, densidade, lote)[0]
+
 
 def folgas_pino(largura_meia_altura, diametro, deslocamento=0):
     """Folgas do fuste às paredes na metade da altura, eixo positivo à direita."""
@@ -344,6 +467,7 @@ def flecha_por_momentos(vao, inercias, momentos):
 
 def cortante_aco(p, fy):
     """Alma sem enrijecedores intermediários, kv=5,34. NBR 8800, 5.4.3."""
+    validar_fy_perfil(fy)
     esbeltez = p.h_plana/p.tw
     lp = 1.10*sqrt(5.34*E/fy)
     lr = 1.37*sqrt(5.34*E/fy)

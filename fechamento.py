@@ -1,5 +1,5 @@
 """Escopo do cálculo, posições de projeto e registros para fechamento."""
-from math import isfinite
+from math import isfinite, ceil
 import re
 
 from calculo import E
@@ -8,6 +8,15 @@ from fases import ES_ARMADURA, secao_fissurada
 COMPLETA = "Fechamento • exigir interação completa"
 ESTUDO = "Estudo • avaliar interação parcial"
 MODO = "Critério de fechamento"
+
+
+def situacao(checks, pendencias, externas):
+    """Conclusão comum à tela, ao JSON e às memórias. Uma falha prevalece sobre pendências."""
+    if any(s > d + 1e-9 for _,s,d,_,_ in checks):
+        return "REPROVADO"
+    if not checks or pendencias or externas:
+        return "PENDENTE"
+    return "ATENDE"
 
 REFERENCIAS = (
     ("modelo","Modelo e combinações","Análise e envoltórias de construção, ELU e ELS, inclusive vínculos, retirada das escoras, carregamentos relevantes e efeitos locais."),
@@ -76,9 +85,39 @@ def tensoes_elasticas_apoio(c, apoio, m_pre, m_pos, es=None):
     sr=1e6*ns*m_pos*(y-yr)/i if yr is not None else None
     return dict(inferior=s0,superior=sd,armadura=sr,ix_mm4=i,y_mm=y)
 
-def verificacoes_laco(qrd, n, area, fy, abaixo):
-    """L.1.3.7: força para o laço e distância vertical mínima; não verifica ancoragem."""
-    if not all(isfinite(x) and x>0 for x in (qrd,n,area,fy)) or not isfinite(abaixo) or abaixo<0:
+def calcular_laco(qrd_max, n, area, fy, abaixo, altura, diametro, hf):
+    """Laço crítico de borda, com abscissa vertical até a face superior da barra.
+
+    QRd máximo por pino envolve os sentidos de cisalhamento. A área é a
+    efetiva das pernas ancoradas, independente da bitola usada no encaixe.
+    """
+    if (not all(isfinite(x) and x > 0 for x in (qrd_max,n,fy))
+        or any(x is not None and (not isfinite(x) or x <= 0) for x in (area,altura,diametro))
+        or (abaixo is not None and (not isfinite(abaixo) or abaixo < 0))):
         raise ValueError("Dados de resistência ou posição do laço inválidos.")
-    return [("Borda • tração no laço",.5*qrd*n,area*fy/(1.15*1000),"kN","L.1.3.7"),
-            ("Borda • laço abaixo do topo do stud",25.,abaixo,"mm","L.1.3.7")]
+    tracao = .5*qrd_max*n
+    minima = tracao*1.15*1000/fy
+    resistente = area*fy/(1.15*1000) if area is not None else None
+    checks = []
+    if resistente is not None:
+        checks.append(("Borda • tração no laço",tracao,resistente,"kN","L.1.3.7"))
+    face_inf = None
+    if abaixo is not None:
+        checks.append(("Borda • laço abaixo do topo do stud",25.,abaixo,"mm","L.1.3.7"))
+        if altura is not None:
+            if diametro is not None:
+                face_inf = altura-abaixo-diametro
+                checks.append(("Borda • espaço para a barra do laço",abaixo+diametro,altura,"mm","Geometria do laço"))
+            elif abaixo > altura:
+                checks.append(("Borda • posição do laço acima da mesa",abaixo,altura,"mm","Geometria do laço"))
+    dados = dict(QRd_max_kN=qrd_max, pinos=n, area_mm2=area, fy_MPa=fy,
+                 TSd_kN=tracao, TRd_kN=resistente, area_min_mm2=minima,
+                 area_sugerida_mm2=ceil(100*minima)/100, diametro_mm=diametro,
+                 ate_face_superior_mm=abaixo, face_inferior_acima_mesa_mm=face_inf,
+                 entra_na_nervura=face_inf is not None and 0 <= face_inf < hf)
+    return dados, checks
+
+
+def verificacoes_laco(qrd, n, area, fy, abaixo):
+    """Tração e afastamento mínimo para consultas sem a geometria da seção."""
+    return calcular_laco(qrd, n, area, fy, abaixo, None, None, None)[1]

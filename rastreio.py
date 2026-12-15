@@ -8,6 +8,11 @@ META_IMPORTACAO = ("cargas_area_entradas", "rastreabilidade_R27", "diagramas_fle
 def origem_json(bytes_json):
     d = json.loads(bytes_json)
     origem = {k:d[k] for k in META_IMPORTACAO if k in d}
+    for campo, limite in (("estacoes_informadas", 60_000), ("regioes_positivas_elu", 300_000),
+                          ("secoes_criticas_lote_csv", 300_000)):
+        valor = origem.get(campo)
+        if valor is not None and (not isinstance(valor, str) or len(valor) > limite):
+            raise ValueError(f"Conteúdo inválido em {campo}. O caso anterior foi preservado.")
     campos = d.get("formulario") or {}
     if "Limite aplicável à flecha verificada (mm)" in campos and "flecha/criterio" not in campos:
         origem["criterio_flecha"] = {"revalidar": True}
@@ -21,7 +26,7 @@ def assinatura(dados):
 def assinatura_flecha(campos, fase):
     # A transição de geometria, ações ou vínculos invalida uma flecha vinda de fora.
     # Descrições, critérios de comparação e o valor da outra fase não alteram o deslocamento.
-    fora = ("flecha/criterio", "flecha/divisor", "Limite aplicável à flecha verificada (mm)", "obra/limite_flecha",
+    fora = ("perfil/especificacao", "flecha/criterio", "flecha/divisor", "Limite aplicável à flecha verificada (mm)", "obra/limite_flecha",
             "borda/dist", "borda/prova", "borda/laco", "final/neg_interno/prova")
     outro = ("obra/flecha",) if fase == "operacao" else (
         "final/flecha", "Flecha relativa compatível com a combinação (mm)")

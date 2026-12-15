@@ -6,7 +6,7 @@ from ajudas import ajuda_campo
 from fechamento import ESTUDO, MODO
 from catalogos import BITOLAS, DECKS, MODOS_BF, PINOS
 
-VERSAO = "0.8.2"
+VERSAO = "0.8.3"
 FORMATO = "lro.viga-mista/1"
 LIMITE = 8_000_000
 
@@ -90,6 +90,16 @@ def ler_caso(conteudo):
         campos[MODO]=ESTUDO
         avisos.append("Caso anterior aberto em Estudo para manter as hipóteses de interação. Selecione Fechamento para exigir interação completa e registrar as verificações complementares.")
     if dados.get("versão") != VERSAO:
+        campos.setdefault("perfil/especificacao","")
+        if dados.get("versão") == "0.8.2":
+            avisos.append("Caso 0.8.2 • se você trocou a unidade antes de salvar, confira os momentos com o modelo original. O arquivo antigo pode ter gravado valores iniciais no lugar dos informados.")
+        if "borda/aba_laco" in campos and "borda/diam_laco" not in campos:
+            # A cota legada não especificava a face de referência da barra.
+            anterior = campos["borda/aba_laco"]
+            campos["borda/diam_laco"] = campos["borda/aba_laco"] = None
+            texto = f" A cota vertical anterior era {anterior} mm." if anterior is not None else ""
+            avisos.append("Laço de borda • informe o diâmetro da barra e a distância do topo do stud até a face superior da barra."+texto)
+    if dados.get("versão") not in ("0.8.2", VERSAO):
         if campos.get("Nervuras em relação à viga") == "Paralelas":
             campos.setdefault("solda/calcular",False)
         if campos.get("Conferir flecha relativa obtida no Robot") and "Limite aplicável à flecha verificada (mm)" in campos:
@@ -102,6 +112,13 @@ def ler_caso(conteudo):
         if campos.get("A fôrma tem fixações intermediárias adicionais"):
             campos["Maior intervalo real entre fixações da fôrma (mm)"] = None
             avisos.append("Reinforme o intervalo entre fixações adicionais. O arquivo antigo podia conter um valor sugerido.")
+    if (dados.get("versão") in ("0.8.2","0.8.1","0.8.0")
+            and campos.get("posição_pino") == "Informar eₘₕ medido"):
+        deck = campos.get("Steel deck")
+        origem = campos.get(f"origem_bF/{deck}")
+        if deck in DECKS and f"stud/mh_medida/{deck}" not in campos and origem in (MODOS_BF[0], MODOS_BF[2]):
+            campos.setdefault(f"stud/mh_medida/{deck}", None)
+            avisos.append("A menor folga do pino foi mantida. Informe a abertura real em hF/2 na guia Conectores para validá-la.")
     return campos, avisos
 
 
@@ -179,7 +196,7 @@ def migrar_010(d):
     return f
 
 
-class ImportacaoInvalida(ValueError):
+class ImportacaoInvalida(Exception):
     pass
 
 
@@ -188,12 +205,13 @@ class Formulario:
     def __init__(self, st, iniciais, revisao):
         self.st, self.iniciais, self.revisao = st, iniciais, revisao
         self.valores = {}
+        self.momentos_knm = {}
 
     def _campo(self, metodo, label, padrao, validar, opcoes=None, **kwargs):
         campo = kwargs.pop("key",None) or label
         kwargs["help"] = ajuda_campo(label,campo,kwargs.get("help"))
-        chave = f"vm/{self.revisao}/{campo}"
-        valor = self.iniciais.get(campo,padrao)
+        chave = kwargs.pop("chave_widget", None) or f"vm/{self.revisao}/{campo}"
+        valor = kwargs.pop("inicial", self.iniciais.get(campo,padrao))
         if not validar(valor):
             raise ImportacaoInvalida(f"Valor inválido no JSON para o campo “{label}”.")
         if opcoes is None:
@@ -225,3 +243,68 @@ class Formulario:
                     (type(value) is not int or type(v) is int) and
                     (min_value is None or v>=min_value) and (max_value is None or v<=max_value))
         return self._campo("number_input",label,value,valida,min_value=min_value,max_value=max_value,**kw)
+
+    def momento(self, rotulo, base, unidade, conv, *, padrao=None, minimo=None, maximo=None, casas=3):
+        """O campo e o JSON usam a unidade exibida. O cálculo sempre recebe kN·m."""
+        # A revisão isola o caso em edição de qualquer tentativa de importação.
+        cache = self.st.session_state.setdefault(f"momentos/{self.revisao}", {})
+        campo = base + unidade
+        chave = f"vm/{self.revisao}/{campo}"
+        if unidade == "kgf·m" and conv != .01:
+            chave += f"/{conv}"
+        if base in cache:
+            anterior, fator, valor, fisico = cache[base]
+            if chave != anterior:
+                # Também preserva a última edição enviada junto com a troca de unidade.
+                recebido = self.st.session_state.get(anterior, valor)
+                if recebido != valor:
+                    fisico = _em_knm(recebido, fator)
+                valor = None if fisico is None else fisico / conv
+        else:
+            valor = self.iniciais.get(campo, None if padrao is None else padrao / conv)
+            fisico = None
+        if type(valor) in (int, float):
+            valor = float(valor)
+            if valor and abs(valor) < 10**-casas:
+                casas = 8
+        if unidade == "kgf·m" and conv != .01:
+            casas = max(casas, 5)
+        exibido = self.number_input(rotulo, min_value=minimo, max_value=maximo, value=padrao, inicial=valor,
+                                    format=f"%.{casas}f", key=campo, chave_widget=chave,
+                                    placeholder="Informar dado de projeto")
+        if base not in cache or exibido != valor:
+            fisico = _em_knm(exibido, conv)
+        cache[base] = (chave, conv, exibido, fisico)
+        self.momentos_knm[campo] = (base + "kN·m", fisico)
+        return fisico
+
+    def encerrar_momentos(self):
+        """Só conserva os campos ativos da revisão atual."""
+        cache = self.st.session_state.get(f"momentos/{self.revisao}", {})
+        for base in list(cache):
+            if base + self.valores["Unidade dos momentos"] not in self.momentos_knm:
+                del cache[base]
+        # Uma opção ocultada não pode reativar, mais tarde, a entrada de um
+        # perfil ou trecho anterior do JSON. O fator do kgf é só de apresentação.
+        iniciais = {k: v for k, v in self.iniciais.items() if k in self.valores}
+        fator = "Conversão de 1 kgf para N"
+        if fator in self.valores or fator in self.iniciais:
+            iniciais[fator] = self.valores.get(fator, self.iniciais.get(fator))
+        self.st.session_state["iniciais"] = iniciais
+
+    def base_calculo(self):
+        """Trocar apenas a unidade não altera as assinaturas das verificações."""
+        dados = dict(self.valores)
+        dados["Unidade dos momentos"] = "kN·m"
+        dados.pop("Conversão de 1 kgf para N", None)
+        for campo, (chave, valor) in self.momentos_knm.items():
+            dados.pop(campo)
+            dados[chave] = valor
+        return dados
+
+
+def _em_knm(valor, conv):
+    if valor is None:
+        return None
+    # Suprime apenas o ruído numérico da ida e volta kgf·m ↔ kN·m.
+    return float(format(valor*conv, ".15g"))

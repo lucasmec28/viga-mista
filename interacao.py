@@ -64,7 +64,8 @@ def verificar_lote(caso, regioes):
             raise ValueError(f"{comb}, região {e:g}–{d:g} mm: {erro}") from erro
         for trecho in r["interacao_trechos"]:
             linhas.append(dict(combinacao=comb,pico_mm=p,msd_kNm=m,mrd_kNm=r["mrd"],
-                               qrd_kN=r["q"], fhd_kN=r["fhd"], b_efetiva_mm=r["b"], **trecho))
+                               qrd_kN=r["q"], fhd_kN=r["fhd"], b_efetiva_mm=r["b"],
+                               b_esq_mm=r["b_esq"], b_dir_mm=r["b_dir"], **trecho))
     return linhas
 
 MODELO_CRITICAS = "combinacao;pico_mm;secao_mm;msd_kNm\n"

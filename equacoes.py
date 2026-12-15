@@ -8,7 +8,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Pt, RGBColor
 
-from calculo import E, GA, GC, GCS
+from calculo import E, GA, GC, GCS, envoltoria_costura
 
 OPERACOES = {ast.Add: add, ast.Sub: sub, ast.Mult: mul, ast.Div: truediv, ast.Pow: pow}
 FUNCOES = {"min": min, "max": max, "sqrt": sqrt, "ceil": ceil}
@@ -242,7 +242,7 @@ def desenvolvimento(c,r,checks,meta):
     pos=meta.get("posição_stud") or {}
     if not c.paralelo and pos.get("w") is not None:
         v.update(b_mh=pos["w"],e_s=pos["eixo"])
-        nota("A folga é medida da borda do fuste à parede da nervura na metade da altura. Adota-se o menor valor dos dois sentidos.")
+        nota("A folga é medida da borda do fuste à parede da nervura na metade da altura. Para a interação, adota-se o menor valor dos dois sentidos.")
         eq("e_E","(b_mh-d_s)/2+e_s","mm")
         eq("e_D","(b_mh-d_s)/2-e_s","mm")
         eq("e_mh","min(e_E,e_D)","mm")
@@ -250,19 +250,45 @@ def desenvolvimento(c,r,checks,meta):
     eq("Q_c","A_cs*sqrt(f_ck*E_c)/(2*γ_cs*1000)","kN")
     eq("Q_s","R_g*R_p*A_cs*f_u/(γ_cs*1000)","kN")
     eq("Q_Rd","min(Q_c,Q_s)","kN")
+    laco = (meta.get("borda") or {}).get("laco")
+    if laco or costura_calculada(checks):
+        v["R_p_max"]=r["rp_max"]
+        if not c.paralelo and r["emh_max"] is not None:
+            v["b_real"] = ((c.fundo_livre+c.topo_livre)/2 if None not in (c.fundo_livre,c.topo_livre)
+                           else c.largura_mh_real)
+            if getattr(c,"desvio_stud",None) is None:
+                v["e_mh"]=c.emh
+                eq("e_max","b_real-d_s-e_mh","mm")
+            else:
+                v["e_s"]=c.desvio_stud
+                eq("e_max","(b_real-d_s)/2+e_s","mm")
+        nota(f"Para a demanda na armadura, a envoltória dos sentidos de cisalhamento usa o maior QRd possível por pino, com Rp = {numero(r['rp_max'])} conforme L.4.2.1.3.")
+        eq("Q_s_max","R_g*R_p_max*A_cs*f_u/(γ_cs*1000)","kN")
+        eq("Q_max","min(Q_c,Q_s_max)","kN")
     if c.estacoes_reais:
-        v["N_est"]=len(r["posicoes"])
-        nota("As estações são as posições de projeto fornecidas manualmente; os intervalos são medidos entre estações consecutivas.")
+        nota("As estações seguem as posições de projeto informadas. Os intervalos são medidos entre estações consecutivas.")
     else:
-        eq("N_est","ceil((L-x_1)/s)","estações")
         nota(f"Estações em xᵢ = x₁ + i · s, com i iniciando em zero e xᵢ < L. Primeiro centro em {numero(c.primeira)} mm, passo de {numero(c.passo)} mm e seção de momento máximo em {numero(c.x_max)} mm.")
     v["N_E"]=r["ne"]//c.pinos_linha
     v["N_D"]=r["nd"]//c.pinos_linha
-    nota("NE e ND contam as estações entre M máximo e o ponto de momento nulo de cada lado, excluindo as extremidades.")
+    v["N_fora"]=len(r["posicoes"])-v["N_E"]-v["N_D"]
+    nota("NE e ND contam as estações entre o pico e o zero de cada lado, excluindo os limites. Nfora inclui as demais estações instaladas, inclusive nos limites e fora da região positiva.")
+    eq("N_est","N_E+N_D+N_fora","estações")
     eq("n_E","g*N_E","pinos")
     eq("n_D","g*N_D","pinos")
     eq("n","min(n_E,n_D)","pinos")
     eq("n_total","g*N_est","pinos")
+    if laco:
+        sec("Armadura em laço de borda • L.1.3.7")
+        v.update(n_U=laco["pinos"],f_y_U=laco["fy_MPa"],γ_U=1.15)
+        eq("T_Sd_U","0.5*n_U*Q_max","kN")
+        eq("A_req_U","T_Sd_U*1000*γ_U/f_y_U","mm²")
+        if laco["area_mm2"] is not None:
+            v["A_U"]=laco["area_mm2"]
+            eq("T_Rd_U","A_U*f_y_U/(γ_U*1000)","kN")
+        if laco["face_inferior_acima_mesa_mm"] is not None:
+            v.update(a_U=laco["ate_face_superior_mm"],d_U=laco["diametro_mm"])
+            eq("z_inf_U","h_s-a_U-d_U","mm")
     sec("Forças de equilíbrio e flexão positiva")
     nota("Fa e Fc são os limites resistentes do aço e da capa. Ccd é a força transmitida ao concreto pelo trecho com menos conectores. Cad e Tad são as resultantes de compressão e tração no aço. Os momentos das resultantes são tomados em relação ao topo do perfil.")
     eq("F_a","A_a*f_yd/1000","kN")
@@ -349,13 +375,21 @@ def desenvolvimento(c,r,checks,meta):
         sec("Armadura de costura em duas superfícies d-d")
         arm=meta["costura"]
         v.update(A_t=arm["At_mm2_m"],f_ys=arm["fy_MPa"],ρ=arm["densidade_kg_m3"])
-        eq("k_b","2*max(b_E,b_D)/(b_E+b_D)")
-        eq("l_E","x_M-x_E","mm")
-        eq("l_D","x_D-x_M","mm")
-        for lado,compr in [("E","l_E"),("D","l_D")]:
-            eq("F_"+lado,f"min(n_{lado}*Q_Rd,F_hd)","kN")
-            eq("v_"+lado,f"1000*k_b*F_{lado}/{compr}","kN/m")
-        eq("v_Sd","max(v_E,v_D)","kN/m")
+        trecho=arm.get("governante")
+        if not trecho:
+            _,registro=envoltoria_costura(c,r,v["A_t"],v["f_ys"],v["ρ"],meta.get("interacao_lote") or [])
+            trecho=registro["governante"]
+        nota(f"Trecho de maior fluxo • {trecho['combinacao']}, lado {trecho['lado']} do pico em "
+             f"x = {numero(trecho['pico_mm'])} mm. O índice dd identifica os dados dessa região positiva. "
+             "As larguras efetivas e os pinos entre o pico e o zero adjacente são os da mesma combinação.")
+        v.setdefault("Q_max",r.get("q_max", r["q"]))
+        v.update(b_ddE=trecho["b_esq_mm"], b_ddD=trecho["b_dir_mm"],
+                 x_dd1=trecho["inicio_mm"], x_dd2=trecho["fim_mm"], n_dd=trecho["n"])
+        eq("k_b","2*max(b_ddE,b_ddD)/(b_ddE+b_ddD)")
+        eq("L_m","x_dd2-x_dd1","mm")
+        eq("F_hd_dd","min(F_a,σ_c*(b_ddE+b_ddD)*t_c/1000)","kN")
+        eq("F_dd","min(n_dd*Q_max,F_hd_dd)","kN")
+        eq("v_Sd","1000*k_b*F_dd/L_m","kN/m")
         eq("η_ρ","0.3+0.7*min(ρ,2400)/2400")
         eq("a_cv","2*t_c","mm²/mm")
         eq("f_ctk","0.21*f_ck**(2/3)","MPa")
@@ -364,6 +398,10 @@ def desenvolvimento(c,r,checks,meta):
         eq("v_lim","0.2*η_ρ*a_cv*η_c*f_cd","kN/m")
         eq("v_Rd","min(v_c+v_s,v_lim)","kN/m")
         eq("A_mín","0.001*t_c*1000","mm²/m")
+        if v["v_Sd"] <= v["v_lim"]+1e-9:
+            eq("A_req","max(A_mín,(v_Sd-v_c)*1000*1.15/(2*f_ys))","mm²/m")
+        else:
+            nota("O fluxo ultrapassa o limite de resistência do concreto neste modelo. Rever a seção.")
     if meta.get("seções_críticas"):
         sec("Conectores em seções críticas intermediárias")
         v["M_FLA"]=meta["Ma_Rd_FLA_kNm"]
@@ -457,6 +495,15 @@ def desenvolvimento(c,r,checks,meta):
     sec("Verificações individuais")
     nota("Cada critério é apresentado com seu limite de aceitação e a comparação numérica do caso. Os esforços de construção, a resistência à flexão do aço na montagem e a flecha relativa são dados da análise do projeto quando essas opções são usadas.")
     v.update(L_com=c.comprimento_comercial,s_t=c.afast_transv,c_req=c.cob_req)
+    if r.get("folgas_nervura"):
+        v["e_long"] = r["desvio_nervura"]
+        nota("O desvio longitudinal do fuste é a distância do eixo do pino ao centro da nervura. O diâmetro mais duas vezes esse desvio deve caber em cada abertura conhecida.")
+        if c.desvio_stud is None and c.largura_mh_real is not None:
+            v.update(b_real=c.largura_mh_real, e_medido=c.emh)
+            eq("e_long","max(0,(b_real-d_s)/2-e_medido)","mm")
+        for face in r["folgas_nervura"]:
+            v["b_"+face] = c.fundo_livre if face == "fundo" else c.topo_livre
+            eq("folga_"+face, "(b_"+face+"-d_s)/2-e_long", "mm")
     for nome,s_req,d_disp,_,_ in checks:
         if nome=="Espaçamento longitudinal mínimo": v["s_calc_min"]=d_disp
         if nome=="Espaçamento longitudinal máximo": v["s_calc_max"]=s_req
@@ -476,6 +523,8 @@ def desenvolvimento(c,r,checks,meta):
         "Ocupação transversal pelos fustes":("(g-1)*s_t+d_s","b_f"),"Diâmetro × espessura da mesa":("d_s","2.5*t_f"),
         "Ocupação no fundo da nervura":("(g-1)*s_t+d_s","b_fundo"),
         "Ocupação no topo da nervura":("(g-1)*s_t+d_s","b_topo"),
+        "Fuste na nervura • fundo":("d_s+2*e_long","b_fundo"),
+        "Fuste na nervura • topo":("d_s+2*e_long","b_topo"),
         "Fixações da fôrma contra arrancamento":("s_fix","450"),
         "Costura • seção d-d • fluxo longitudinal":("v_Sd","v_Rd"),"Costura mínima em cada plano d-d":("A_mín","A_t"),
         "Tração de serviço na mesa inferior":("σ","f_y"),"Flecha relativa informada":("δ_Robot","δ_lim"),

@@ -3,7 +3,7 @@ import streamlit as st
 
 from calculo import cortante_aco
 from fases import (CENTRAL, CENTRO, CONTINUA, CRITICO, DIST_MCR, DIST_SIMPL, EXTERNO, GERAL,
-                   METODOS, TOPO, TRACIONADA, UNIFORME, negativo_misto, resistencia_aco)
+                   METODOS, TOPO, TRACIONADA, UNIFORME, limite_fla, negativo_misto, resistencia_aco)
 
 BIAP = "Biapoiada"
 FIXA = "Engastada / tramo contínuo com momentos negativos"
@@ -17,8 +17,8 @@ def entrada(form, titulo, chave, minimo=0.0):
 
 
 def momento(form, titulo, chave, unid, conv, minimo=0.0):
-    valor = entrada(form, f"{titulo} ({unid}, módulo)", chave+"/"+unid, minimo)
-    return None if valor is None else valor*conv
+    return form.momento(f"{titulo} ({unid}, módulo)", chave+"/", unid, conv,
+                        minimo=0.0 if not minimo else 1e-9 / conv)
 
 
 def trecho_aco(form, p, nome, fy, titulo, chave, unid, conv, msd, mesa):
@@ -36,11 +36,12 @@ def trecho_aco(form, p, nome, fy, titulo, chave, unid, conv, msd, mesa):
             if chave.startswith("final/"):
                 st.caption("Meça Lb desde este apoio até a outra contenção. Se for o vão inteiro, M2 é o momento assinado do apoio oposto. O maior momento de compressão da mesa livre será usado como M1 no cálculo.")
             else:
-                st.caption("Informe em |M1| o momento no extremo que mais comprime a mesa livre.")
+                st.caption("Informe em |M1| o momento no extremo que mais comprime a mesa livre. "
+                           "Se M2 ou MCL for positivo, inclua o trecho de momento positivo da mesma combinação na concretagem.")
             opt["m1"]=-msd
             for id_,simbolo in (("m2","M2 na outra extremidade"),("mcl","MCL no centro de Lb")):
-                v = form.number_input(f"{simbolo} ({unid}, com sinal) • "+titulo,value=None,format="%.3f",key=chave+"/"+id_+"/"+unid)
-                opt[id_] = None if v is None else v*conv
+                opt[id_] = form.momento(f"{simbolo} ({unid}, com sinal) • "+titulo,
+                                        chave+"/"+id_+"/", unid, conv)
         elif metodo == CENTRO:
             opt["cb"] = form.number_input("Cb do trecho • "+titulo, min_value=.01, value=1.0,key=chave+"/cb",
                 help="1,00 para momento uniforme ou escolha conservadora nas condições de 5.4.2.3. Para carga gravitacional acima da meia altura sem contenção, use a opção de carga superior.")
@@ -95,18 +96,23 @@ def concretagem(form,p,nome,fy,unid,conv):
                 try:
                     linha = trecho_aco(form,p,nome,fy,titulo,chave,unid,conv,msd,mesa)
                 except ValueError as erro:
-                    linha = None
+                    faltas.append(titulo+" — "+str(erro))
                     st.warning(str(erro))
+                    continue
                 if linha is None:
                     faltas.append(titulo+" — completar a resistência e as contenções.")
                 else:
                     detalhes.append(linha)
                     checks.append((titulo,msd,linha["mrd"],"kN·m","5.4.2 / Anexo D"))
+    conferir_obra_assinada(detalhes,checks,faltas,p,nome,fy,unid,conv)
     v = entrada(form,"Construção • máximo |VSd| (kN)","obra/vsd")
     if v is None or p is None:
         faltas.append("Construção • informar o cortante do modelo de execução.")
     else:
-        checks.append(("Construção • cortante do aço",v,cortante_aco(p,fy),"kN","5.4.3"))
+        try:
+            checks.append(("Construção • cortante do aço",v,cortante_aco(p,fy),"kN","5.4.3"))
+        except ValueError as erro:
+            faltas.append(str(erro))
     if form.checkbox("Verificar flecha durante a concretagem (ELS)",key="obra/els"):
         delta = entrada(form,"Flecha relativa na concretagem (mm)","obra/flecha")
         limite = entrada(form,"Limite de flecha na concretagem (mm)","obra/limite_flecha",.001)
@@ -116,12 +122,77 @@ def concretagem(form,p,nome,fy,unid,conv):
             checks.append(("Construção • flecha relativa",delta,limite,"mm","ELS / limite de projeto"))
     if checks:
         st.write("**Concretagem · resultados disponíveis**")
+        if faltas:
+            st.caption("Concretagem pendente. Abaixo estão somente os critérios com dados suficientes.")
         for titulo,s,d,u,_ in checks:
             if titulo == "Construção • flecha relativa":
                 continue  # A confirmação da origem vem após reunir o formulário completo.
             valores=f"{s:.2f} / {d:.2f}".replace(".",",")
             st.write(f"{titulo} · {valores} {u} · **{'ATENDE' if s<=d+1e-9 else 'NÃO ATENDE'}**")
     return checks, detalhes, faltas
+
+
+def conferir_obra_assinada(detalhes, checks, faltas, p, nome, fy, unid, conv):
+    """M2 e MCL podem revelar flexão positiva omitida na lista da concretagem."""
+    maximo = max((d["msd"] for d in detalhes if d["mesa"]=="superior"), default=0.)
+    for d in detalhes:
+        if d["metodo"] != TRACIONADA:
+            continue
+        campo, leitura = max((("M2",d["m2"]),("MCL",d["mcl"])),key=lambda v:v[1])
+        if leitura <= 0 or (maximo > 0 and leitura <= maximo + .0005*conv + 1e-9):
+            continue
+        mensagem = (f'{d["titulo"]} • {campo} = +{_momento_texto(leitura,unid,conv)}. '
+                    f'O maior momento positivo verificado na obra é {_momento_texto(maximo,unid,conv)}. '
+                    'Inclua o pico positivo e a estabilidade da mesa superior no trecho da mesma combinação.')
+        faltas.append(mensagem)
+        st.warning(mensagem)
+        # Já é possível reprovar acima do teto da seção, mas nunca aprovar só com ele.
+        teto = limite_fla(p,nome,fy)
+        if leitura > teto + 1e-9:
+            trecho = d["titulo"].rsplit(" • ",1)[-1]
+            checks.append((f"Construção • {campo} positivo no {trecho} de M1 negativo • teto da seção",
+                           leitura,teto,"kN·m","5.4.2 e Anexo D"))
+
+
+def conferir_pre_cura(escorada, campos, momentos, momentos_flecha, els_apoios, diagramas):
+    """Cruza presença e sinais, sem equiparar as intensidades de ELU e ELS.
+
+    A norma não define um corte numérico para solicitação desprezível. Um esforço
+    residual com hipótese escorada pede conciliação documentada pelo projetista.
+    """
+    elu = {sinal:any(v for k,v in campos.items() if k.startswith("obra/"+sinal+"/") and "/msd/" in k)
+           for sinal in ("positivo","negativo")}
+    pre = []
+    if momentos and momentos[0]:
+        pre.append(("tensões na região positiva", momentos[0]))
+    if momentos_flecha and any(momentos_flecha[0]):
+        pre.append(("flecha por cargas", sum(momentos_flecha[0])))
+    for lado,(valor,_) in els_apoios.items():
+        if valor:
+            pre.append(("apoio "+lado,valor))
+    for valor in (diagramas or {}).get("extremos_pre_cura_kNm",[]):
+        if valor:
+            pre.append(("CSV da fase de aço",valor))
+    motivos = []
+    if escorada:
+        fontes = []
+        if any(elu.values()) or campos.get("obra/vsd"):
+            fontes.append("esforços de obra")
+        if campos.get("obra/flecha"):
+            fontes.append("flecha de concretagem")
+        fontes.extend(dict.fromkeys(origem for origem,_ in pre))
+        if fontes:
+            motivos.append("Há parcelas anteriores à cura na hipótese escorada ("+", ".join(fontes)+"). "
+                           "Justifique que o aço permanece praticamente sem solicitação até a desescora "
+                           "ou selecione a condição com esforços relevantes no aço.")
+    for sinal in elu:
+        fontes = dict.fromkeys(origem for origem,m in pre if ("positivo" if m>0 else "negativo")==sinal)
+        if fontes and not elu[sinal]:
+            motivos.append(f"O ELS de pré-cura contém momento {sinal} ({', '.join(fontes)}) "
+                           f"sem momento {sinal} informado no ELU de obra. Confira as combinações e os apoios provisórios.")
+    if campos.get("obra/flecha") and not any(elu.values()):
+        motivos.append("Há flecha de concretagem sem momentos de obra informados. Confira a origem do deslocamento.")
+    return motivos
 
 
 def apoio(form,p,nome,fy,lado,unid,conv):
