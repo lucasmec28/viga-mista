@@ -10,6 +10,16 @@ MODELO = "combinacao;zero_esq_mm;pico_mm;zero_dir_mm;msd_kNm\n"
 TOL = 1e-7
 REFERENCIA = "L.2.3.1.1.2"
 
+def linhas_csv(conteudo):
+    """Aceita CR, LF e CRLF com a mesma validação nos lotes ELU e no ELS."""
+    leitor = csv.reader(StringIO(conteudo.lstrip("\ufeff"), newline=""), delimiter=";", strict=True)
+    try:
+        for linha in leitor:
+            yield leitor.line_num, linha
+    except csv.Error as erro:
+        raise ValueError(f"CSV inválido na linha {leitor.line_num}. Confira aspas e tamanho dos campos.") from erro
+
+
 def contar(ordenadas, a, b, grupo):
     return (bisect_left(ordenadas, b-TOL) - bisect_right(ordenadas, a+TOL))*grupo if b-a>2*TOL else 0
 
@@ -24,25 +34,25 @@ def ler_regioes(conteudo, vao):
     """Uma linha por região positiva e combinação; origens em um único tramo."""
     if len(conteudo.encode("utf-8")) > 300_000:
         raise ValueError("A tabela ELU excede 300 kB.")
-    leitor = csv.reader(StringIO(conteudo.lstrip("\ufeff")), delimiter=";")
-    if next(leitor, []) != MODELO.strip().split(";"):
+    leitor = linhas_csv(conteudo)
+    if next(leitor, (0, []))[1] != MODELO.strip().split(";"):
         raise ValueError("Use as cinco colunas do modelo ELU, separadas por ponto e vírgula.")
     regioes = []
     ordenadas = defaultdict(list)
-    for linha in leitor:
+    for numero, linha in leitor:
         if not any(c.strip() for c in linha):
             continue
         if len(linha)!=5 or len(regioes)>=3000:
-            raise ValueError(f"Confira as cinco colunas e o limite de 3.000 regiões. Linha {leitor.line_num}.")
+            raise ValueError(f"Confira as cinco colunas e o limite de 3.000 regiões. Linha {numero}.")
         comb=linha[0].strip()
         if not comb or len(comb)>80 or any(ord(ch)<32 for ch in comb):
-            raise ValueError(f"Identifique a combinação na linha {leitor.line_num}.")
+            raise ValueError(f"Identifique a combinação na linha {numero}.")
         try:
             e,p,d,m = (float(s.replace(",", ".")) for s in linha[1:])
         except ValueError as erro:
-            raise ValueError(f"Valor numérico inválido na linha {leitor.line_num}.") from erro
+            raise ValueError(f"Valor numérico inválido na linha {numero}.") from erro
         if not all(map(isfinite,(e,p,d,m))) or not (0<=e<p<d<=vao and 0<m<=1e6):
-            raise ValueError(f"Confira zeros, pico, vão e momento positivo (kN·m), linha {leitor.line_num}.")
+            raise ValueError(f"Confira zeros, pico, vão e momento positivo (kN·m), linha {numero}.")
         regioes.append((comb,e,p,d,m))
         ordenadas[comb].append((e,d))
     if not regioes:
@@ -101,34 +111,34 @@ def criticas_lote(caso, regioes, conteudo, mra):
     from calculo import verifica, secao_critica
     if len(conteudo.encode("utf-8"))>300_000 or not mra or not isfinite(mra) or mra<=0:
         raise ValueError("Informe Ma,Rd para FLA e uma tabela de seções até 300 kB.")
-    leitor=csv.reader(StringIO(conteudo.lstrip("\ufeff")),delimiter=";")
-    if next(leitor,[])!=MODELO_CRITICAS.strip().split(";"):
+    leitor = linhas_csv(conteudo)
+    if next(leitor, (0, []))[1]!=MODELO_CRITICAS.strip().split(";"):
         raise ValueError("Use o cabeçalho de seções críticas do lote.")
     mapa={(comb,p):(e,d,m) for comb,e,p,d,m in regioes}
     cache={}
     res=[]
     vistas=defaultdict(list)
     quantidade=0
-    for row in leitor:
+    for numero, row in leitor:
         if not any(x.strip() for x in row):
             continue
         if len(row)!=4 or quantidade>=3000:
-            raise ValueError(f"Linha {leitor.line_num}: use quatro colunas, até 3.000 seções.")
+            raise ValueError(f"Linha {numero}: use quatro colunas, até 3.000 seções.")
         comb=row[0].strip()
         try:
             pico,x,msd=(float(x.replace(",",".")) for x in row[1:])
         except ValueError as erro:
-            raise ValueError(f"Linha {leitor.line_num}: coordenadas ou momento inválidos.") from erro
+            raise ValueError(f"Linha {numero}: coordenadas ou momento inválidos.") from erro
         k=(comb,pico)
         if not all(map(isfinite,(pico,x,msd))) or k not in mapa:
-            raise ValueError(f"Linha {leitor.line_num}: use uma combinação e pico da tabela de regiões positivas.")
+            raise ValueError(f"Linha {numero}: use uma combinação e pico da tabela de regiões positivas.")
         e,d,m=mapa[k]
         if not e<x<d or not 0<=msd<=m:
-            raise ValueError(f"Linha {leitor.line_num}: seção fora da região positiva ou momento incompatível com o pico.")
+            raise ValueError(f"Linha {numero}: seção fora da região positiva ou momento incompatível com o pico.")
         try:
             registrar_secao(vistas[k], x)
         except ValueError as erro:
-            raise ValueError(f"Linha {leitor.line_num} • {comb} • {erro}") from erro
+            raise ValueError(f"Linha {numero} • {comb} • {erro}") from erro
         quantidade+=1
         if abs(x-pico)<=TOL:
             if abs(msd-m)>1e-6:

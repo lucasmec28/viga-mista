@@ -424,6 +424,13 @@ def desenvolvimento(c,r,checks,meta):
     if flecha:
         sec("Flecha de serviço por superposição")
         nota("Viga biapoiada e rigidez constante por fase. Mu é o momento no meio do vão devido à carga uniforme. Mp é o momento no meio do vão devido à carga central. As parcelas pertencem à mesma combinação de serviço.")
+        if anterior := flecha.get("carga_anterior_kNm"):
+            nota("As cargas sustentadas anteriores na seção mista já produziram a flecha imediata. "
+                 "Para incluir apenas o efeito lento, subtraem-se seus momentos na parcela curta "
+                 "e somam-se os mesmos valores na longa. Esses ajustes já estão nos termos abaixo. "
+                 "Ver B.3.3 e L.1.2.1.")
+            v.update(M_ua=anterior[0], M_pa=anterior[1], I_inst=r["curta"].ief, I_dif=r["longa"].ief)
+            eq("δ_res","1000000*L**2/E*(5*M_ua/48+M_pa/12)*(1/I_dif-1/I_inst)","mm")
         for fase,mi,ii in zip(("pré","curta","longa"),flecha["momentos_kNm"],(p.inercia,r["curta"].ief,r["longa"].ief),strict=True):
             v.update(M_u=mi[0],M_p=mi[1],I_j=ii)
             nota("Fase "+fase+".")
@@ -496,7 +503,7 @@ def desenvolvimento(c,r,checks,meta):
     # Cada condição ativa contém a expressão do critério e os dois lados calculados.
     sec("Verificações individuais")
     nota("Cada critério é apresentado com seu limite de aceitação e a comparação numérica do caso. Os esforços de construção, a resistência à flexão do aço na montagem e a flecha relativa são dados da análise do projeto quando essas opções são usadas.")
-    v.update(L_com=c.comprimento_comercial,s_t=c.afast_transv,c_req=c.cob_req)
+    v.update(L_com=c.comprimento_comercial,s_t=c.afast_transv,c_req=c.cob_req,e_mesa=abs(c.desvio_mesa or 0.))
     if c.paralelo:
         v["e_grupo"] = c.desvio_stud or 0.
         if c.desvio_stud is None:
@@ -533,7 +540,7 @@ def desenvolvimento(c,r,checks,meta):
         "Cobrimento sobre a cabeça":("max(10,c_req)","H-h_s"),"Altura instalada mínima":("4*d_s","h_s"),
         "Altura instalada × comprimento comercial":("h_s","L_com"),"Espaçamento longitudinal mínimo":("4*d_s","s_calc_min"),
         "Espaçamento longitudinal máximo":("s_calc_max",max_passo),"Espaçamento transversal mínimo":("4*d_s","s_t"),
-        "Ocupação transversal pelos fustes":("(g-1)*s_t+d_s","b_f"),"Diâmetro × espessura da mesa":("d_s","2.5*t_f"),
+        "Ocupação transversal pelos fustes":("(g-1)*s_t+d_s+2*e_mesa","b_f"),"Diâmetro × espessura da mesa":("d_s","2.5*t_f"),
         "Ocupação no fundo da nervura":("(g-1)*s_t+d_s+2*e_grupo","b_fundo"),
         "Ocupação no topo da nervura":("(g-1)*s_t+d_s+2*e_grupo","b_topo"),
         "Ocupação em hF/2 da nervura":("(g-1)*s_t+d_s+2*e_grupo","b_meia"),

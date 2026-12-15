@@ -1,6 +1,16 @@
 # Viga mista LRO
 
-Verificador Streamlit em português para viga de piso I com mesas centradas na alma, prismática, biapoiada ou com momentos negativos nos apoios, de alma cheia compacta, com steel deck e pinos de cabeça soldados através da fôrma. ABNT NBR 8800:2024 com a Errata 1 de 25/02/2025. Versão 0.8.4.
+Verificador Streamlit em português para viga de piso I com mesas centradas na alma, prismática, biapoiada ou com momentos negativos nos apoios, de alma cheia compacta, com steel deck e pinos de cabeça soldados através da fôrma. ABNT NBR 8800:2024 com a Errata 1 de 25/02/2025. Versão 0.8.5.
+
+## Revisão 0.8.5
+
+- **Troca de vínculo.** Cada esquema tem um rascunho de esforços e flechas na sessão. Ao mudar de esquema, revise as entradas e refaça as confirmações. O JSON salva o esquema ativo. Se outra versão já substituiu esforços por valores de exemplo, compare o arquivo com o modelo original.
+- **Equilíbrio.** A guia Resultados e Robot compara o maior cortante em módulo com as variações de momento por comprimento no caso principal. Revise o cortante e a combinação em caso de divergência. Um binário concentrado exige confirmação específica e demonstração do equilíbrio.
+- **Serviço.** Concilie as parcelas mantidas no aço com a concretagem. Na flecha incremental, indique se falta incluir todo o efeito lento de uma carga anterior na seção mista. Para efeito parcialmente desenvolvido, informe o deslocamento externo ou diagramas de incremento apropriados.
+- **Geometria e materiais.** Sem laje fixa a borda no eixo. Para um balanço, use Borda livre e informe a distância real. É possível desconsiderar só a largura resistente, mantendo a faixa de carga. Escolha Ec por agregado ou informe o valor de projeto e sua origem. O app verifica o espaço para cada fuste e alerta sobre a especificação dos pinos e o procedimento de solda.
+- **Estabilidade.** Nos apoios, o método simplificado calcula Cdist para carga uniforme conforme a Tabela L.1. Casos fora das hipóteses exigem Mcr com distorção. A resistência externa do aço exige referência e respeita os limites locais aplicáveis ao perfil. Para carga superior, justifique C2 nulo na análise geral.
+
+Consulte os [critérios e exemplos da revisão](docs/REVISAO_085.md).
 
 ## Revisão 0.8.4
 

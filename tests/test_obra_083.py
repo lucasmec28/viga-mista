@@ -171,7 +171,7 @@ class ObraNaTela(unittest.TestCase):
         self.campo("Pré-cura no perfil").set_value(55.)
         self.campo("M de carga uniforme em todo o vão · Pré-cura").set_value(55.).run()
         self.campo("Confirmei no modelo","checkbox").check().run()
-        for rotulo in ("Modelo e combinações","Conectores, costura e ligações","Laje e verificações de serviço"):
+        for rotulo in ("Modelo e combinações","Origem do Ec informado","Conectores, costura e ligações","Laje e verificações de serviço"):
             self.campo(rotulo,"text_input").set_value("Ensaio, documento simulado")
         self.a.run()
         self.assertFalse(self.a.success)
@@ -185,7 +185,7 @@ class ObraNaTela(unittest.TestCase):
         self.a.selectbox(key="vm/0/obra/positivo/0/estabilidade").select(CENTRO).run()
         self.preencher(**{"obra/positivo/0/lb":2000})
         self.campo("Confirmei no modelo","checkbox").check().run()
-        for rotulo in ("Modelo e combinações","Conectores, costura e ligações","Laje e verificações de serviço","Conciliação da pré-cura"):
+        for rotulo in ("Modelo e combinações","Origem do Ec informado","Conectores, costura e ligações","Laje e verificações de serviço","Conciliação da pré-cura"):
             self.campo(rotulo,"text_input").set_value("Modelo fictício R01, ELU 01, ELS 02")
         self.a.run()
         self.campo("O responsável conferiu","checkbox").check().run()

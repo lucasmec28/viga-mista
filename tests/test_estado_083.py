@@ -164,7 +164,7 @@ class Estado(unittest.TestCase):
         self.mudar("checkbox", "Confirmei todas as seções", True)
         self.rodar()
         # O CSV de serviço contém flexão na pré-cura sem o respectivo ELU informado.
-        for t in ["Modelo e combinações","Conectores, costura e ligações","Laje e verificações",
+        for t in ["Modelo e combinações","Origem do Ec informado","Conectores, costura e ligações","Laje e verificações",
                   "Conciliação da pré-cura"]:
             self.mudar("text_input", t, "Teste")
         self.rodar()

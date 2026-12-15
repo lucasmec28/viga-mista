@@ -1,4 +1,4 @@
-# Viga Mista LRO 0.8.4 — escopo de fechamento
+# Viga Mista LRO 0.8.5 — escopo de fechamento
 
 O cálculo segue a ABNT NBR 8800:2024 (Errata 1:2025), Anexo L, ELU normal. Viga I
 prismática de alma cheia compacta, aço e concreto de densidade normal,
@@ -9,14 +9,16 @@ Estudo permanece disponível para diagnóstico e não fecha o projeto.
 
 | Verificação | O que o aplicativo faz | O que o responsável confere |
 |---|---|---|
-| Modelo estrutural | Organiza os esforços por fase e combinação; permite registrar a origem. | Equilíbrio, cobertura de combinações, vínculos, restrições, escoras, desescora, cargas locais, origem dos resultantes e compatibilidade entre rigidez e modelo. |
+| Modelo estrutural | Organiza os esforços por fase e combinação. Verifica a condição de equilíbrio entre pares de seções do caso principal. | Equilíbrio, cobertura de combinações, vínculos, restrições, escoras, desescora, cargas locais, origem dos resultantes e compatibilidade entre rigidez e modelo. |
 | Concretagem | Verifica o perfil isolado nos trechos informados, incluindo cortante, flexão e comparação com flecha externa. Confere a coerência dos sinais de M2 e MCL com a envoltória informada e sinaliza discrepâncias entre obra e pré-cura. | Estabilidade, cargas e apoios de montagem, eventuais efeitos locais, ligação da fôrma e critérios de execução. |
 | ELU positivo | Largura efetiva conforme o vínculo, plastificação no domínio, resistência ao cortante, resistência dos studs e interação por lado. | Seção, materiais, geometria, esforços concomitantes e combinações. Extremos globais não substituem o diagrama de cada combinação. |
-| Pinos e seções críticas | Contagem por intervalo, modulação e espaçamentos na lista de projeto ou na distribuição automática. Encaixe no corte com desvio informado. L.4.3.1 nas seções declaradas com QRd constante. | Conferir o QRd para todos os pinos, a modulação de cada nervura, solda, a compatibilidade com a chapa e se há seções críticas adicionais. |
+| Pinos e seções críticas | Contagem por intervalo, modulação e espaçamentos na lista de projeto ou na distribuição automática. Verifica a largura dos fustes mesmo para um único pino e considera o desvio informado. L.4.3.1 nas seções declaradas com QRd constante. | Conferir o QRd para todos os pinos, a modulação de cada nervura, solda, a compatibilidade com a chapa e se há seções críticas adicionais. |
 | ELU negativo | Perfil isolado ou seção fissurada com armadura efetiva nos apoios. Verificação adicional de estabilidade entre contenções para o perfil isolado nas hipóteses de 5.4.2.4 a. | Continuidade da armadura, resistência/rigidez das ligações, comprovação das contenções, fadiga quando aplicável e trechos negativos não modelados pelo cálculo de apoio. |
-| ELS | Flecha total ou incremental por fases, CSV ou análise externa. Conferência das inércias e coerência da pré-cura. Tensões em serviço na seção positiva com interação completa e nos apoios informados. | Ações de serviço, posição da seção crítica, valores assinados e incrementais, fissuração, vibração e outras situações fora do domínio indicado. |
+| ELS | Flecha total ou incremental por fases, CSV ou análise externa. Conferência das inércias, indicação de trechos negativos e conciliação da pré-cura. Tensões em serviço na seção positiva com interação completa e nos apoios informados. | Ações de serviço, posição da seção crítica, valores assinados e incrementais, fissuração, vibração e outras situações fora do domínio indicado. |
 | Costura e borda | Costura d-d por trecho do caso principal e do lote no domínio indicado. Verifica afastamento do stud de borda, tração no laço e encaixe vertical quando aplicável. | Demais superfícies de cisalhamento, distribuição local com passo irregular, ancoragem e posição executiva do laço. |
 | Laje e fôrma | Confere dimensões para a viga e registra documentação. | Dimensionamento da fôrma e laje (Anexo N), incluindo os critérios aplicáveis à montagem e à operação. |
+
+Consulte também os [critérios da versão 0.8.5](REVISAO_085.md).
 
 ## Como usar com o Robot
 

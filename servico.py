@@ -17,6 +17,53 @@ AJUDA_LIMITE = (
 )
 
 
+def compor_incrementos(momentos, anteriores):
+    """Inclui apenas δ₂ das ações que já atuavam na seção mista.
+
+    A hipótese é que a parcela imediata ocorreu integralmente até a data de
+    referência e todo o efeito lento simplificado ainda ocorrerá. Usar o mesmo
+    par de momentos negativos na curta e positivos na longa dá a diferença das
+    duas flechas. Não se altera o ELS de tensões nem a parcela anterior à cura.
+    """
+    aco, curta, longa = momentos
+    return [aco, tuple(m-a for m,a in zip(curta, anteriores, strict=True)),
+            tuple(m+a for m,a in zip(longa, anteriores, strict=True))]
+
+
+def efeito_residual(form, unidade, conv):
+    """Retorna None quando a parcela incremental ainda não está definida."""
+    pendente = "Selecione a situação da carga anterior"
+    sem = "Sem efeito lento adicional a incluir"
+    com = "Incluir o efeito lento integral de cargas anteriores na seção mista"
+    opcao = form.selectbox(
+        "Efeito lento após a etapa de referência (δ₂)", [pendente, sem, com],
+        key="flecha/residual",
+        help="Uma divisória instalada após a aplicação da carga permanente pode receber parte da "
+             "flecha que ainda se desenvolverá. Confira a etapa, o limite e a combinação. "
+             "ABNT NBR 8800:2024, B.3.1, Figura B.1, B.3.3 e L.1.2.1.")
+    if opcao == sem:
+        return (0., 0.)
+    st.caption("Se parte do efeito lento já ocorreu, ou se houver redistribuição ou mudança de "
+               "apoios, informe a flecha incremental do modelo ou use diagramas compatíveis por fase.")
+    if opcao == pendente:
+        return None
+    st.caption("Use se a flecha imediata da carga sustentada na seção mista já ocorreu e todo o "
+               "efeito lento ainda é aplicável. Informe essa carga só abaixo, sem repeti-la nas "
+               "parcelas novas. O acréscimo é a diferença entre as flechas de longa e curta duração "
+               "para esses mesmos momentos. Veja B.3.3 e L.1.2.1.")
+    a, b = st.columns(2)
+    with a:
+        q = form.momento(f"M de carga uniforme anterior na seção mista ({unidade})",
+                         "flecha/residual/q/", unidade, conv, padrao=0., minimo=0.)
+    with b:
+        p = form.momento(f"M de carga concentrada no centro anterior na seção mista ({unidade})",
+                         "flecha/residual/p/", unidade, conv, padrao=0., minimo=0.)
+    if not (q or p):
+        st.info("Informe pelo menos um momento da carga anterior ou reveja a opção de efeito lento.")
+        return None
+    return (q, p)
+
+
 def _numero_aceitavel(valor, minimo):
     return type(valor) in (int, float) and minimo <= valor <= 1e18
 
@@ -201,8 +248,20 @@ def conferir_inercias(fases, referencias, numero):
         comparaveis = [i for _,_,mi,mf,i in trechos if fase == "aco" or max(mi,mf) > 0]
         suspeitas = [i for i in comparaveis if abs(i-ref) > .01*ref]
         desproporcao = extremos[1] >= 1000*ref or extremos[0] <= .001*ref
+        negativos = []
+        # Um incremento negativo pode ser apenas uma descarga da região
+        # positiva. O sinal do incremento isolado não define a seção fissurada.
+        if fase != "aco":
+            for xi, xf, mi, mf, ix in trechos:
+                if min(mi, mf) >= 0:
+                    continue
+                negativos.append(dict(xi_mm=xi, xf_mm=xf, ix_cm4=ix,
+                                      muda_sinal=max(mi,mf)>0,
+                                      proxima_positiva=abs(ix-ref)<=.01*ref))
+        suspeita_neg = any(t["proxima_positiva"] or t["muda_sinal"] for t in negativos)
         linhas.append({"fase":fase, "referencia_cm4":ref, "min_cm4":extremos[0],
-                       "max_cm4":extremos[1], "alerta":bool(suspeitas or desproporcao)})
+                       "max_cm4":extremos[1], "alerta":bool(suspeitas or desproporcao or suspeita_neg),
+                       "trechos_negativos":negativos})
         if desproporcao:
             erros.append(f"Fase de {nome} • diferença de pelo menos 1.000 vezes entre a inércia "
                          "do CSV e a referência. Confira a unidade. Para passar de mm⁴ para cm⁴, "
@@ -215,6 +274,13 @@ def conferir_inercias(fases, referencias, numero):
             if outra and abs(pior-referencias[outra]) <= .01*referencias[outra]:
                 texto += f" O valor se aproxima da inércia de {nomes[outra]}. Confira se trocou as fases."
             alertas.append(texto)
+        if suspeita_neg and not desproporcao:
+            trecho = next(t for t in negativos if t["proxima_positiva"] or t["muda_sinal"])
+            motivo = "a inércia é próxima da referência positiva" if trecho["proxima_positiva"] else "o momento muda de sinal"
+            alertas.append(f"Fase de {nome} • de {numero(trecho['xi_mm'])} a {numero(trecho['xf_mm'])} mm "
+                           f"há incremento negativo e {motivo}. Verifique o diagrama acumulado. "
+                           "Nos trechos com flexão negativa use a inércia do perfil com a armadura "
+                           "longitudinal efetiva. Se a rigidez variar, divida o trecho.")
     return linhas, alertas, erros
 
 
@@ -229,10 +295,20 @@ def mostrar_inercias(fases, perfil, r, numero):
         st.caption(f"{nome} • CSV {intervalo} cm⁴ · referência {numero(linha['referencia_cm4'])} cm⁴.")
     st.caption("A referência mista vale na região positiva. Em momento negativo, confira a seção "
                "fissurada do modelo. ABNT NBR 8800:2024, L.1.2.1 a L.1.2.3.")
+    negativos = [{"Fase": "Curta" if l["fase"]=="curta" else "Longa",
+                  "De (mm)":t["xi_mm"], "Até (mm)":t["xf_mm"], "I (cm⁴)":t["ix_cm4"],
+                  "Próxima à I positiva (±1%)":"Sim" if t["proxima_positiva"] else "Não",
+                  "Mudança de sinal":"Sim" if t["muda_sinal"] else "Não"}
+                 for l in linhas for t in l["trechos_negativos"]]
+    if negativos:
+        with st.expander(f"Trechos com incremento negativo após a cura ({len(negativos)})", expanded=True):
+            st.caption("Confira o momento acumulado em cada trecho. Um incremento negativo pode ser "
+                       "uma descarga. O app mantém as inércias do CSV e não deduz a área de armadura.")
+            st.dataframe(negativos, hide_index=True, width="stretch")
     if erros:
         st.error("**Confira a unidade antes de calcular a flecha**\n\n- "+"\n- ".join(erros))
     if alertas:
-        st.warning("**Inércia diferente da estimativa em mais de 1%**\n\n- "+"\n- ".join(alertas))
+        st.warning("**Confira as inércias e os sinais dos momentos no CSV**\n\n- "+"\n- ".join(alertas))
         st.caption("Confira os dados ou registre a justificativa da rigidez no fechamento. "
                    "A integração conserva as inércias do arquivo.")
     if erros or alertas:

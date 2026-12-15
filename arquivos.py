@@ -6,9 +6,28 @@ from ajudas import ajuda_campo
 from fechamento import ESTUDO, MODO
 from catalogos import BITOLAS, DECKS, MODOS_BF, PINOS
 
-VERSAO = "0.8.4"
+VERSAO = "0.8.5"
 FORMATO = "lro.viga-mista/1"
 LIMITE = 8_000_000
+VINCULO = "Vínculos da viga na fase final"
+VAO = "Vão da viga entre eixos de apoio (mm)"
+FLECHA = "Conferir flecha relativa obtida no Robot"
+
+
+def _linha_unica(texto):
+    """Mesmo tratamento na digitação, na colagem de planilhas e na leitura do JSON."""
+    return "".join(" " if ord(c)<32 else c for c in texto)
+
+
+def _do_vinculo(campo):
+    # O escoramento, o aço, a laje e as cargas por área são comuns aos dois modelos.
+    return (campo.startswith(("final/", "els/apoio/", "msd", "mcrit", "flecha/residual", "flecha_q_", "flecha_p_",
+                              "Seção ", "Pré-cura no perfil", "Pós-cura de curta", "Pós-cura de longa"))
+            or campo in {FLECHA, "flecha/parcela", "método_flecha",
+                         "Cortante máximo de cálculo em módulo (kN)", "Momento máximo no meio do vão",
+                         "Distância do apoio esquerdo a M máximo (mm)",
+                         "Há cargas concentradas em seções intermediárias", "Número de seções críticas adicionais",
+                         "Inserir momentos de serviço por fase", "Flecha relativa compatível com a combinação (mm)"})
 
 
 def ler_caso(conteudo):
@@ -36,8 +55,10 @@ def ler_caso(conteudo):
     for k,v in campos.items():
         if not isinstance(k,str) or len(k)>220 or type(v) not in (str, int, float, bool, type(None)):
             raise ValueError("O arquivo contém um campo inválido.")
-        if isinstance(v,str) and (len(v)>240 or any(ord(ch)<32 for ch in v)):
-            raise ValueError("O texto de um campo é inválido.")
+        if isinstance(v,str):
+            if len(v)>240 or any(ord(ch)<32 and ch not in "\t\r\n" for ch in v):
+                raise ValueError("O texto de um campo é inválido.")
+            campos[k] = _linha_unica(v)
         if type(v) in (int,float) and not -1e18 <= v <= 1e18:
             raise ValueError("Valor numérico fora do intervalo suportado.")
     largura_antiga = "Largura média útil da nervura bF (mm) • conferir no corte"
@@ -104,7 +125,7 @@ def ler_caso(conteudo):
             campos["borda/diam_laco"] = campos["borda/aba_laco"] = None
             texto = f" A cota vertical anterior era {anterior} mm." if anterior is not None else ""
             avisos.append("Laço de borda • informe o diâmetro da barra e a distância do topo do stud até a face superior da barra."+texto)
-    if dados.get("versão") not in ("0.8.2", "0.8.3", VERSAO):
+    if dados.get("versão") not in ("0.8.2", "0.8.3", "0.8.4", VERSAO):
         if campos.get("Nervuras em relação à viga") == "Paralelas":
             campos.setdefault("solda/calcular",False)
         if campos.get("Conferir flecha relativa obtida no Robot") and "Limite aplicável à flecha verificada (mm)" in campos:
@@ -211,11 +232,66 @@ class Formulario:
         self.st, self.iniciais, self.revisao = st, iniciais, revisao
         self.valores = {}
         self.momentos_knm = {}
+        self.vinculo = None
+
+    def alternar_vinculo(self, vinculo):
+        """Retém apenas o rascunho da sessão. Nunca exporta nem aprova um modelo inativo."""
+        self.vinculo = vinculo
+        sessao = self.st.session_state
+        anterior = sessao.get("ultimo_formulario", {})
+        de = anterior.get(VINCULO)
+        if not de or de == vinculo or sessao.get("conferir_json"):
+            return None
+
+        cache = sessao.setdefault(f"momentos/{self.revisao}", {})
+        rascunhos = sessao.setdefault(f"vinculos/{self.revisao}", {})
+        momentos = {}
+        for base in list(cache):
+            if _do_vinculo(base):
+                chave, fator, valor, fisico = cache.pop(base)
+                recebido = sessao.get(chave, valor)
+                if recebido != valor:
+                    fisico = _em_knm(recebido, fator)
+                momentos[base] = (chave, fator, recebido, fisico)
+        # Não inicialize duas vezes uma ordenada que o novo vão pode invalidar.
+        ignorar = {base+anterior["Unidade dos momentos"] for base in momentos}
+        ignorar.update(("final/sem_secoes_criticas", "final/intervalos/confirmado"))
+        campos = {k: sessao.get(self._chave(k, de), v) for k,v in anterior.items()
+                  if _do_vinculo(k) and k not in ignorar}
+        base = f"origem_diagramas/{self.revisao}"
+        diagrama = sessao.get(base)
+        if diagrama:
+            diagrama = dict(csv=diagrama["csv"], nome=diagrama["nome"], estado="pendente")
+        rascunhos[de] = dict(
+            campos=campos, momentos=momentos, vao=anterior.get(VAO), diagrama=diagrama,
+            lote=sessao.get(f"lote_elu/{self.revisao}/{de}", ""),
+            criticas=sessao.get(f"lote_criticas/{self.revisao}/{de}", ""))
+
+        volta = rascunhos.pop(vinculo, {})
+        cache.update(volta.get("momentos", {}))
+        self.iniciais = {**self.iniciais, **volta.get("campos", {})}
+        # Mesmo ao comparar as estações de leitura de M2 e MCL, use o último
+        # vão e o último Lb deste modelo, nunca os do outro vínculo.
+        if volta:
+            sessao["ultimo_formulario"] = {**anterior, **volta["campos"], VAO:volta["vao"]}
+        elif FLECHA in anterior:
+            self.iniciais[FLECHA] = anterior[FLECHA]
+        sessao[base] = volta.get("diagrama")
+        sessao[base+"/upload"] = False
+        sessao[base+"/revisao"] = sessao.get(base+"/revisao", 0)+1
+        return volta
+
+    def _chave(self, campo, vinculo=None):
+        chave = f"vm/{self.revisao}/{campo}"
+        if campo in (FLECHA, "flecha/parcela", "método_flecha", "final/ref_mra", "final/sem_secoes_criticas",
+                     "fechamento/els_zeros") or campo.startswith("final/mra/"):
+            chave += "/"+(vinculo or self.vinculo or "")
+        return chave
 
     def _campo(self, metodo, label, padrao, validar, opcoes=None, **kwargs):
         campo = kwargs.pop("key",None) or label
         kwargs["help"] = ajuda_campo(label,campo,kwargs.get("help"))
-        chave = kwargs.pop("chave_widget", None) or f"vm/{self.revisao}/{campo}"
+        chave = kwargs.pop("chave_widget", None) or self._chave(campo)
         valor = kwargs.pop("inicial", self.iniciais.get(campo,padrao))
         if not validar(valor):
             raise ImportacaoInvalida(f"Valor inválido no JSON para o campo “{label}”.")
@@ -225,6 +301,8 @@ class Formulario:
             resultado=getattr(self.st,metodo)(label,value=valor,key=chave,**kwargs)
         else:
             resultado=getattr(self.st,metodo)(label,opcoes,index=opcoes.index(valor),key=chave,**kwargs)
+        if metodo == "text_input":
+            resultado = _linha_unica(resultado)
         self.valores[campo]=resultado
         return resultado
 
@@ -266,7 +344,7 @@ class Formulario:
         # A revisão isola o caso em edição de qualquer tentativa de importação.
         cache = self.st.session_state.setdefault(f"momentos/{self.revisao}", {})
         campo = base + unidade
-        chave = f"vm/{self.revisao}/{campo}"
+        chave = self._chave(campo)
         if unidade == "kgf·m" and conv != .01:
             chave += f"/{conv}"
         if base in cache:
@@ -301,9 +379,8 @@ class Formulario:
         for base in list(cache):
             if base + self.valores["Unidade dos momentos"] not in self.momentos_knm:
                 del cache[base]
-        # O JSON inicializa os widgets uma única vez. Depois disso, uma troca
-        # de vínculo pode mudar as opções válidas. Só o fator de apresentação
-        # do kgf deve ser lembrado enquanto a respectiva unidade estiver oculta.
+        # O JSON inicializa os widgets uma única vez. Os rascunhos dos
+        # vínculos ficam na sessão, separados dos campos ativos do JSON.
         iniciais = {}
         fator = "Conversão de 1 kgf para N"
         if fator in self.valores or fator in self.iniciais:

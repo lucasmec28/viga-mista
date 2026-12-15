@@ -277,8 +277,10 @@ def verifica(c):
                  c.fu_pino, c.altura_pino, c.comprimento_comercial, c.cob_req, c.passo, c.primeira]
     if any(not isfinite(v) or v <= 0 for v in positivos):
         raise ValueError("Confira os comprimentos e as resistências. Devem ser positivos.")
-    if not 20 <= c.fck <= 90 or not 0 < c.x_max < c.vao or c.primeira >= c.vao:
-        raise ValueError("Confira fck (20–90 MPa), posição do primeiro pino e seção de M máximo.")
+    if not 20 <= c.fck <= 50:
+        raise ValueError("O concreto de densidade normal requer fck de 20 a 50 MPa (NBR 8800:2024, 4.6.3.1).")
+    if not 0 < c.x_max < c.vao or c.primeira >= c.vao:
+        raise ValueError("Confira a posição do primeiro pino e a seção de M máximo.")
     if min(c.largura_esq, c.largura_dir, c.msd, c.vsd, c.emh) < 0:
         raise ValueError("O módulo considera momento positivo e cortante em módulo.")
     if any(v is not None and (not isfinite(v) or v <= 0) for v in (c.fundo_livre, c.topo_livre)):
@@ -287,6 +289,8 @@ def verifica(c):
         raise ValueError("O arranjo admite uma a três linhas transversais de pinos por estação.")
     if not isfinite(c.afast_transv) or c.afast_transv < 0:
         raise ValueError("Confira o afastamento transversal entre pinos.")
+    if c.desvio_mesa is not None and (not isfinite(c.desvio_mesa) or c.desvio_mesa < 0):
+        raise ValueError("Informe o desvio transversal em relação ao eixo da alma em módulo.")
     if c.eixos_projeto and (c.paralelo or not c.estacoes_reais):
         raise ValueError("Para usar os eixos de projeto, informe a lista de estações em nervuras perpendiculares.")
     if not 0 <= c.nulo_esq < c.x_max < c.fim_positivo <= c.vao:
@@ -385,8 +389,10 @@ def verifica(c):
                        min(8*c.altura_laje, float('inf') if c.paralelo else 915), "mm", "L.4.3.3"))
     if c.pinos_linha > 1:
         checks.append(("Espaçamento transversal mínimo", 4*c.diametro, c.afast_transv, "mm", "L.4.3.4"))
-        checks.append(("Ocupação transversal pelos fustes", (c.pinos_linha-1)*c.afast_transv+c.diametro,
-                       p.bf, "mm", "Geometria da mesa"))
+    # A projeção na mesa independe do sentido da nervura e da dispensa de
+    # d ≤ 2,5 tf. O contorno do fuste deve caber inclusive no caso de um pino.
+    ocupado_mesa = (c.pinos_linha-1)*c.afast_transv+c.diametro+2*(c.desvio_mesa or 0.)
+    checks.append(("Ocupação transversal pelos fustes", ocupado_mesa, p.bf, "mm", "Geometria da mesa"))
     if c.paralelo:
         ocupacao = c.largura_fustes + 2*(desvio_nervura or 0.)
         if c.fundo_livre is not None:
@@ -407,7 +413,7 @@ def verifica(c):
             abertura = c.fundo_livre if face == "fundo" else c.topo_livre
             checks.append(("Fuste na nervura • "+face, c.diametro+2*desvio_nervura, abertura,
                            "mm", "Geometria / L.4.1"))
-    if not c.sobre_alma or c.pinos_linha > 1:
+    if not c.sobre_alma or c.pinos_linha > 1 or c.desvio_mesa:
         checks.append(("Diâmetro × espessura da mesa", c.diametro, 2.5*p.tf, "mm", "L.4.4.1"))
     if passo_fix is not None:
         checks.append(("Fixações da fôrma contra arrancamento", passo_fix, 450, "mm", "L.2.6.2 b"))

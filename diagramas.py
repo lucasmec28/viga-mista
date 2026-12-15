@@ -1,10 +1,9 @@
 """Integração de diagramas de serviço externos. x em mm, M em kN·m e I em cm⁴."""
-import csv
-from io import StringIO
 from math import isfinite, sqrt
 from collections import defaultdict
 
 from calculo import E
+from interacao import linhas_csv
 
 MODELO = "fase;xi_mm;xf_mm;mi_kNm;mf_kNm;ix_cm4\n"
 FASES = frozenset(("aco", "curta", "longa"))
@@ -13,15 +12,15 @@ LIMITE = 200_000
 def ler_diagramas(conteudo, vao):
     if len(conteudo.encode("utf-8")) > LIMITE:
         raise ValueError("CSV de diagramas acima de 200 kB.")
-    leitor = csv.reader(StringIO(conteudo.lstrip("\ufeff")),delimiter=";")
-    cab = next(leitor, [])
+    leitor = linhas_csv(conteudo)
+    cab = next(leitor, (0, []))[1]
     if cab != MODELO.strip().split(";"):
         raise ValueError("Use o cabeçalho e as unidades do modelo CSV.")
     fases = defaultdict(list)
-    for linha in leitor:
+    for numero, linha in leitor:
         if not linha or all(not campo.strip() for campo in linha):
             continue
-        if leitor.line_num > 3001 or len(linha) != 6:
+        if numero > 3001 or len(linha) != 6:
             raise ValueError("Confira as seis colunas e o limite de 3.000 linhas.")
         fase = linha[0].strip().lower()
         if fase not in FASES:
@@ -29,12 +28,12 @@ def ler_diagramas(conteudo, vao):
         try:
             a,b,ma,mb,i = [float(v.replace(",",".")) for v in linha[1:]]
         except ValueError as erro:
-            raise ValueError(f"Valor ausente ou inválido na linha {leitor.line_num}.") from erro
+            raise ValueError(f"Valor ausente ou inválido na linha {numero}.") from erro
         if not all(isfinite(v) for v in (a,b,ma,mb,i)) or not 0<=a<b<=vao or not .01<=i<=1e10 or max(abs(ma),abs(mb))>1e6:
-            raise ValueError(f"Trecho ou inércia fora do domínio na linha {leitor.line_num}.")
+            raise ValueError(f"Trecho ou inércia fora do domínio na linha {numero}.")
         # Um gradiente infinito propagaria NaN e o máximo poderia ficar no apoio (0 mm).
         if not isfinite((mb-ma)/(b-a)):
-            raise ValueError(f"Confira o comprimento do trecho na linha {leitor.line_num}.")
+            raise ValueError(f"Confira o comprimento do trecho na linha {numero}.")
         fases[fase].append((a,b,ma,mb,i))
     if not fases:
         raise ValueError("O CSV não contém trechos calculáveis.")

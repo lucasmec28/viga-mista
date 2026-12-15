@@ -3,7 +3,7 @@ import streamlit as st
 
 from calculo import cortante_aco
 from fases import (CENTRAL, CENTRO, CONTINUA, CRITICO, DIST_MCR, DIST_SIMPL, EXTERNO, GERAL,
-                   METODOS, TOPO, TRACIONADA, UNIFORME, limite_fla, negativo_misto, resistencia_aco)
+                   METODOS, TOPO, TRACIONADA, UNIFORME, cdist_l1, limite_fla, limites_locais, negativo_misto, resistencia_aco)
 
 BIAP = "Biapoiada"
 FIXA = "Engastada / tramo contínuo com momentos negativos"
@@ -67,7 +67,11 @@ def trecho_aco(form, p, nome, fy, titulo, chave, unid, conv, msd, mesa):
                 opt["cb"] = entrada(form,"C1 do diagrama real • "+titulo,chave+"/c1",.01)
                 opt["c2"] = entrada(form,"C2 do diagrama real • "+titulo,chave+"/c2")
                 if opt["c2"] == 0:
-                    st.warning("C2 igual a zero elimina o efeito da altura de aplicação. Confira o diagrama e o coeficiente na análise de estabilidade.")
+                    st.warning("C2 igual a zero elimina o efeito da altura de aplicação. Para carga uniforme simples, "
+                               "selecione o diagrama tabelado. Para outro caso, justifique a análise ou informe Mcr.")
+                    opt["ref_c2"] = form.text_input("Justificativa e referência de C2 nulo • "+titulo, "",
+                        key=chave+"/ref_c2", help="Indique como a altura de aplicação foi considerada e a origem dos "
+                        "coeficientes. Consulte a NBR 8800, 5.4.2.3 e o NCCI SN003b, equação 2 e Tabela 3.2.")
             else:
                 opt["cb"],opt["c2"] = (1.127,.454) if padrao==UNIFORME else (1.348,.630)
                 st.caption("SN003b, tabela 3.2 · trecho simplesmente apoiado, carga para baixo e momento positivo.")
@@ -84,6 +88,9 @@ def trecho_aco(form, p, nome, fy, titulo, chave, unid, conv, msd, mesa):
         st.caption("Inclua vínculos, posição das cargas e diagrama real. Mcr é o momento crítico elástico do modo lateral da viga.")
     elif metodo == EXTERNO:
         opt["mrd"] = momento(form,"MRd do aço incluindo instabilidades • "+titulo,chave+"/mrd",unid,conv,.001)
+        extras["origem_resistencia"] = form.text_input("Referência do MRd de projeto • "+titulo, "",
+            key=chave+"/ref_mrd", help="Indique a memória, a revisão e o trecho. Verifique flambagem local da mesa "
+            "(FLM), da alma (FLA) e lateral com torção (FLT). Consulte a NBR 8800, 5.4.2 e Anexos D e E.").strip()
     elif metodo == CONTINUA:
         st.caption("Adote esta condição somente se o sistema de contenção da mesa comprimida tiver resistência e rigidez verificadas para esta fase.")
         referencia = form.text_input("Referência da contenção verificada • "+titulo, "",
@@ -99,7 +106,29 @@ def trecho_aco(form, p, nome, fy, titulo, chave, unid, conv, msd, mesa):
         opt["m1"], opt["m2"] = opt["m2"], opt["m1"]
         st.caption("O outro extremo governa a compressão da mesa livre. Para a FLT do trecho, os extremos foram reordenados conforme 5.4.2.4 a.")
     dados = resistencia_aco(p,nome,fy,metodo,**opt)
+    if metodo == EXTERNO:
+        st.caption(f"Limite de seção calculável no app • {_momento_texto(dados['teto_aco'],unid,conv)}. "
+                   + dados["criterio_flm"] + " Confira a FLT do trecho no projeto.")
+        if not extras["origem_resistencia"]:
+            raise ValueError("Informe a referência do MRd de projeto para o trecho.")
     return dict(**dados, **extras, titulo=titulo, msd=msd, mesa=mesa)
+
+
+def _falha_local(form,chave,p,nome,fy,msd,titulo):
+    """Mesmo sem MRd válido, um teto conhecido pode demonstrar uma reprovação."""
+    if p is None or form.valores.get(chave+"/estabilidade") != EXTERNO:
+        return None
+    try:
+        limites = limites_locais(p,nome,fy)
+    except ValueError:
+        return None
+    if "mrd_flm" not in limites or msd <= limites["teto_aco"]+1e-9:
+        return None
+    teto = limites["teto_aco"]
+    crit = "teto da seção"
+    if teto < limite_fla(p,nome,fy):
+        crit = "teto por FLM" if teto == limites["mrd_flm"] else "teto por FLA"
+    return (titulo+" • "+crit+" (MRd de projeto pendente)",msd,teto,"kN·m","5.4.2 e D.2.2")
 
 
 def concretagem(form,p,nome,fy,unid,conv):
@@ -120,12 +149,17 @@ def concretagem(form,p,nome,fy,unid,conv):
                 except ValueError as erro:
                     faltas.append(titulo+" — "+str(erro))
                     st.warning(str(erro))
-                    continue
-                if linha is None:
-                    faltas.append(titulo+" — completar a resistência e as contenções.")
+                    linha = None
                 else:
-                    detalhes.append(linha)
-                    checks.append((titulo,msd,linha["mrd"],"kN·m","5.4.2 / Anexo D"))
+                    if linha is None:
+                        faltas.append(titulo+" — completar a resistência e as contenções.")
+                if linha is None:
+                    falha = _falha_local(form,chave,p,nome,fy,msd,titulo)
+                    if falha:
+                        checks.append(falha)
+                    continue
+                detalhes.append(linha)
+                checks.append((titulo,msd,linha["mrd"],"kN·m","5.4.2 / Anexo D"))
     conferir_obra_assinada(detalhes,checks,faltas,p,nome,fy,unid,conv)
     v = entrada(form,"Construção • máximo |VSd| (kN)","obra/vsd")
     if v is None or p is None:
@@ -176,7 +210,8 @@ def conferir_obra_assinada(detalhes, checks, faltas, p, nome, fy, unid, conv):
                            leitura,teto,"kN·m","5.4.2 e Anexo D"))
 
 
-def conferir_pre_cura(escorada, campos, momentos, momentos_flecha, els_apoios, diagramas):
+def conferir_pre_cura(escorada, campos, momentos, momentos_flecha, els_apoios, diagramas,
+                      *, cp_obra_kn_m=None):
     """Cruza presença e sinais, sem equiparar as intensidades de ELU e ELS.
 
     A norma não define um corte numérico para solicitação desprezível. Um esforço
@@ -214,18 +249,41 @@ def conferir_pre_cura(escorada, campos, momentos, momentos_flecha, els_apoios, d
                            f"sem momento {sinal} informado no ELU de obra. Confira as combinações e os apoios provisórios.")
     if campos.get("obra/flecha") and not any(elu.values()):
         motivos.append("Há flecha de concretagem sem momentos de obra informados. Confira a origem do deslocamento.")
+    tensoes_pre = bool(momentos and momentos[0]) or any(v for v,_ in els_apoios.values())
+    # A flecha informada por outro modelo não expõe as parcelas. A incremental
+    # pode ter como referência uma data posterior à concretagem.
+    flecha_pre = None
     if campos.get("flecha/parcela","Total") == "Total" and (momentos_flecha or diagramas is not None):
-        tensoes_pre = bool(momentos and momentos[0]) or any(v for v,_ in els_apoios.values())
         flecha_pre = (any(momentos_flecha[0]) if momentos_flecha else
                       any(diagramas.get("extremos_pre_cura_kNm",[])))
         if tensoes_pre and not flecha_pre:
             motivos.append("As tensões de serviço incluem a pré-cura, mas a flecha total omite essa parcela. "
                            "Confira os incrementos no aço. Se o limite abrange apenas parte do deslocamento, "
                            "selecione a flecha incremental. Ver B.2.4 e B.3.3.")
+    if not escorada and not tensoes_pre:
+        origem = []
+        if any(elu.values()) or campos.get("obra/vsd") or campos.get("obra/flecha"):
+            origem.append("esforços ou deslocamento na obra")
+        if cp_obra_kn_m:
+            valor = f"{cp_obra_kn_m:.5g}".replace(".", ",")
+            origem.append(f"carga permanente de construção de {valor} kN/m no conversor auxiliar")
+        if flecha_pre:
+            origem.append("parcela no aço na flecha total")
+        ausentes = []
+        if momentos and momentos[0] == 0:
+            ausentes.append("tensões de serviço")
+        if flecha_pre is False:
+            ausentes.append("flecha total")
+        if origem and ausentes:
+            motivos.append("Há " + " e ".join(origem) + ", mas a pré-cura está zerada em "
+                           + " e ".join(ausentes) + ". Inclua as ações mantidas no perfil de aço "
+                           "ou justifique a ausência, por exemplo por retirada das cargas provisórias. "
+                           "Confira o escoramento e a desescora. Use combinações de serviço para ELS. "
+                           "Ver L.1.2.3, L.2.3.2 e B.3.3.")
     return motivos
 
 
-def apoio(form,p,nome,fy,lado,unid,conv):
+def apoio(form,p,nome,fy,lado,unid,conv,faltas=None):
     titulo = "Momento negativo • apoio "+lado
     chave = "final/"+lado
     msd = momento(form,titulo,chave+"/msd",unid,conv)
@@ -233,7 +291,23 @@ def apoio(form,p,nome,fy,lado,unid,conv):
         return {"titulo":titulo,"msd":msd}
     modo = form.selectbox("Seção resistente • apoio "+lado,[ACO,MISTA],key=chave+"/sec")
     if modo == ACO:
-        linha = trecho_aco(form,p,nome,fy,titulo,chave,unid,conv,msd,"inferior")
+        aviso = None
+        try:
+            linha = trecho_aco(form,p,nome,fy,titulo,chave,unid,conv,msd,"inferior")
+        except ValueError as erro:
+            aviso = "Apoio "+lado+" — "+str(erro)
+            linha = None
+        if linha is None:
+            falha = _falha_local(form,chave,p,nome,fy,msd,titulo)
+            if not falha:
+                if aviso:
+                    raise ValueError(aviso)
+                return {"titulo":titulo,"msd":msd,"aco":None}
+            aviso = aviso or "Completar solicitação e estabilidade do apoio "+lado+"."
+            st.warning(aviso)
+            if faltas is not None:
+                faltas.append(aviso)
+            return {"titulo":titulo,"msd":msd,"falha_local":falha}
         return {"titulo":titulo,"msd":msd,"aco":linha}
     st.caption("Informe a armadura efetivamente ancorada e contínua, dentro da largura efetiva sobre o apoio segundo L.2.2.2. Use análise elástica sem redistribuição, ligação com continuidade e interação completa na região negativa. Confira a ancoragem a partir do último conector do trecho (L.4.3.2 e NBR 6118).")
     area = entrada(form,"Área de armadura efetiva e ancorada (mm²) • "+lado,chave+"/as",.01)
@@ -241,9 +315,17 @@ def apoio(form,p,nome,fy,lado,unid,conv):
     cob = entrada(form,"Topo da laje ao eixo da armadura (mm) • "+lado,chave+"/c",.01)
     metodo = form.selectbox("Estabilidade com distorção • "+lado,[DIST_MCR,DIST_SIMPL],key=chave+"/dist")
     if metodo==DIST_SIMPL:
-        st.caption("Vigas paralelas na mesma laje, contenção lateral das duas mesas nos apoios e tf/tw ≤ 3,5. Use Cdist da tabela L.1 ou L.2 para o diagrama real. Para outro diagrama, use Mcr com distorção.")
-        coef = entrada(form,"Cdist do diagrama • "+lado,chave+"/cdist",.01)
-        extra = {"cdist":coef}
+        st.caption("Cdist automático pela Tabela L.1. Vigas paralelas na mesma laje, contenção lateral das duas "
+                   "mesas nos apoios e tf/tw ≤ 3,5. A Tabela L.2 exige tramo sem carga, incompatível com o pico "
+                   "positivo entre dois zeros deste formulário. Para outro diagrama, use Mcr com distorção.")
+        uniforme = form.checkbox("Confirmo a carga uniforme em todo o tramo contínuo • "+lado,
+            key=chave+"/fonte_cdist", help="Use análise elástica com carga uniforme, sem forças ou binários "
+            "intermediários. M0 é o momento máximo do tramo biapoiado sob a mesma carga. Ψ é a razão entre "
+            "o maior momento negativo em módulo e M0. Consulte a NBR 8800, L.2.5.5, L.2.5.7 e Tabela L.1.")
+        coef = form.number_input("Cdist do diagrama • "+lado+" (comparação opcional)", min_value=.01, value=None,
+            key=chave+"/cdist", format="%.3f", placeholder="Calculado pelos momentos",
+            help="O valor digitado ou lido de um arquivo anterior serve apenas para comparação. A resistência usa o valor da Tabela L.1.")
+        extra = {"uniforme":uniforme, "cdist":coef}
     else:
         st.caption("Use o momento crítico de um modelo que permita distorção da seção e represente a rigidez da laje e da conexão.")
         extra = {"mcr":momento(form,"Mcr com distorção • "+lado,chave+"/mcr_dist",unid,conv,.001)}
@@ -282,6 +364,16 @@ def _momento_conhecido(x, apoios, vao, ze, xmax, zd, msd):
 
 def orientar_apoios(form, apoios, vao, ze, xmax, zd, msd, unid, conv):
     """Mostra os valores conhecidos mesmo enquanto se preenchem M2 e MCL."""
+    simplificados = [a["mista"] for a in apoios.values() if a.get("mista",{}).get("metodo")==DIST_SIMPL]
+    if simplificados:
+        try:
+            cd = cdist_l1(vao,ze,xmax,zd,msd,apoios.get("esquerdo",{}).get("msd"),apoios.get("direito",{}).get("msd"))
+        except ValueError as erro:
+            st.info(str(erro))
+        else:
+            st.info(cd["origem_cdist"])
+            if any(a.get("cdist") is not None and abs(a["cdist"]-cd["cdist"])>.0005 for a in simplificados):
+                st.warning("O Cdist de comparação diverge do diagrama. A resistência usa o Cdist calculado pela Tabela L.1.")
     for lado in ("esquerdo", "direito"):
         chave = "final/"+lado
         lb = form.valores.get(chave+"/lb")
@@ -346,11 +438,23 @@ def resultados_apoio(c,r,nome,lado,entrada,apoios=None,unid="kN·m",conv=1.):
     titulo,msd=entrada["titulo"],entrada["msd"]
     if msd == 0:
         return [],None
+    if entrada.get("falha_local"):
+        return [entrada["falha_local"]],None
     dados = entrada.get("aco")
     checks = []
-    if "mista" in entrada and all(v is not None for v in entrada["mista"].values()):
-        dados = negativo_misto(c,r,nome,lado,**entrada["mista"])
-        checks.append(("Interação completa • apoio "+lado,dados["exigidos"],dados["pinos"],"un.","L.2.4.2 / L.4.3"))
+    if "mista" in entrada:
+        parametros = entrada["mista"].copy()
+        fonte = {}
+        if parametros["metodo"] == DIST_SIMPL:
+            if not parametros.pop("uniforme",False):
+                raise ValueError(f"Apoio {lado} • confirme a carga uniforme da Tabela L.1 ou informe Mcr com distorção.")
+            extremos = [(apoios or {}).get(pos,{}).get("msd") for pos in ("esquerdo","direito")]
+            fonte = cdist_l1(c.vao,c.nulo_esq,c.x_max,c.fim_positivo,c.msd,*extremos)
+            parametros["cdist"] = fonte["cdist"]
+        if all(v is not None for v in parametros.values()):
+            dados = negativo_misto(c,r,nome,lado,**parametros)
+            dados.update(fonte)
+            checks.append(("Interação completa • apoio "+lado,dados["exigidos"],dados["pinos"],"un.","L.2.4.2 / L.4.3"))
     if msd is None or dados is None:
         raise ValueError("Completar solicitação e estabilidade do apoio "+lado+".")
     if dados["metodo"] == TRACIONADA:

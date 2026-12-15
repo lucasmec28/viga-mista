@@ -96,7 +96,7 @@ class Fases(unittest.TestCase):
             a.run()
             self.assertFalse(a.metric)
             self.assertEqual(len(a.get("image")),2)
-            for k,v in {"final/positivo/kN·m":80.,"final/vsd":35.,"final/zero_e":1250.,
+            for k,v in {"final/positivo/kN·m":80.,"final/vsd":180.,"final/zero_e":1250.,
                         "final/zero_d":5300.,"final/xmax":3150.,"final/esquerdo/msd/kN·m":215.,
                         "final/direito/msd/kN·m":20.,"obra/positivo/0/msd/kN·m":55.,
                         "obra/negativo/0/msd/kN·m":0.,"obra/vsd":50.}.items():

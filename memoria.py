@@ -144,6 +144,25 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
             elif not minimo<=c.afast_transv<=maximo:
                 texto+=f" Rever a distância entre eixos. Faixa geométrica de {num(minimo)} a {num(maximo)} mm."
         entradas.append(["Largura livre da nervura",texto+" Conferir também o espaço para a soldagem dos pinos."])
+    materiais = meta.get("materiais") or {}
+    if materiais.get("origem_ec"):
+        entradas.append(["Módulo secante do concreto",materiais["origem_ec"]])
+    for aviso in materiais.get("orientacoes", []):
+        entradas.append(["Conferência dos materiais", aviso])
+    equilibrio = meta.get("equilibrio_elu") or {}
+    excecoes = meta.get("excecoes_conferidas") or {}
+    if equilibrio:
+        texto = (f"Maior |ΔM|/Δx = {num(equilibrio['v_min_kN'],3)} kN nas seções lidas. "
+                 f"|VSd| informado = {num(c.vsd,3)} kN. "
+                 "O quociente é um limite inferior na ausência de momentos aplicados no trecho. "
+                 "O cortante adotado vem do modelo.")
+        if equilibrio.get("mensagem"):
+            texto += " "+equilibrio["mensagem"]
+        if "binario" in excecoes:
+            texto += " Foi declarada a existência de momento aplicado. Conferir a demonstração do equilíbrio."
+        entradas.append(["Equilíbrio do caso principal",texto])
+    if "pre_cura" in excecoes:
+        entradas.append(["Parcela de pré-cura","O responsável declarou ter conferido a parcela nula no modelo. Ver a conciliação das fases."])
     for t in meta.get("resistências_por_trecho",[]):
         texto=[t["metodo"],f"mesa comprimida {t['mesa']}"]
         for chave,rotulo,un in [("lb","Lb","mm"),("cb","C1/Cb",""),("c2","C2",""),("zg","zg","mm"),
@@ -151,9 +170,13 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
                                 ("cobr_eixo","eixo da armadura desde o topo","mm"),("cdist","Cdist",""),
                                 ("lam","esbeltez reduzida",""),("chi","fator de redução",""),
                                 ("pinos","studs disponíveis",""),("exigidos","studs requeridos",""),
+                                ("mrd_flm","Limite por FLM","kN·m"),
                                 ("teto_aco","Teto da seção de aço","kN·m"),("mrd","MRd","kN·m")]:
-            if chave in t:
+            if t.get(chave) is not None:
                 texto.append(f"{rotulo} = {num(t[chave])} {un}".rstrip())
+        for origem in ("criterio_flm","origem_resistencia","origem_c2","origem_cdist"):
+            if t.get(origem):
+                texto.append(t[origem])
         if "ineg" in t:
             if t["pinos"] >= t["exigidos"]:
                 texto.append(f"I fissurada = {num(t['ineg']/1e4)} cm⁴ referida ao aço do perfil (E = {num(E/1000)} GPa) "
@@ -174,6 +197,12 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
     for fase,v in meta.get("confirmacoes_els",{}).items():
         entradas.append(["Origem da flecha • "+fase,v["referencia"]])
     b = meta.get("borda") or {}
+    for lado in b.get("lados",[]):
+        texto = (f"Eixo até a borda livre = {num(lado['eixo_borda_mm'])} mm. "
+                 f"Faixa tributária = {num(lado['faixa_mm'])} mm.")
+        if lado["colaboracao_excluida"]:
+            texto += " Contribuição excluída da flexão neste lado."
+        entradas.append(["Borda • lado "+lado["lado"],texto])
     if b.get("distancia_mm") is not None:
         entradas.append(["Distância à borda",f"Eixo do stud extremo até a borda livre · {num(b['distancia_mm'])} mm."])
     if b.get("referencia"):
@@ -215,6 +244,8 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
             entradas.append(["Encaixe longitudinal do fuste",f"Folga de {texto}. Valores negativos indicam interferência com a fôrma. Conferir o espaço para a soldagem."])
     if formulario.get("flecha/parcela"):
         entradas.append(["Parcela de flecha verificada", formulario["flecha/parcela"]])
+    if formulario.get("flecha/residual"):
+        entradas.append(["Efeito lento após a etapa de referência", formulario["flecha/residual"]])
     if meta.get("resultado_diagramas_els"):
         f = meta["resultado_diagramas_els"]
         entradas.append(["Origem dos diagramas ELS",meta["diagramas_ativos_els"]["referencia"]])
@@ -227,6 +258,12 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
             entradas.append(["Inércia • "+fases.get(item["fase"],item["fase"]),
                              f"CSV de serviço com {dados} cm⁴. Referência do app de {num(item['referencia_cm4'])} cm⁴."
                              + (" Conferir a rigidez adotada e a unidade." if item["alerta"] else "")])
+            if negativos := item.get("trechos_negativos"):
+                entradas.append(["Incrementos negativos • "+fases[item["fase"]],
+                                 f"{len(negativos)} trecho(s). Confira o momento acumulado e a seção "
+                                 "fissurada em flexão negativa. Ver L.1.2.2.1."])
+        for aviso in f.get("alertas_inercias", []):
+            entradas.append(["Conferência das inércias", aviso])
     if criterio := meta.get("criterio_flecha"):
         divisor=criterio.get("divisor")
         limite=f"{num(criterio['limite_mm'],3)} mm"
@@ -239,6 +276,11 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
         entradas.append(["Limite de flecha do projeto",descricao])
     flecha=meta.get("flecha_por_momentos")
     if flecha:
+        if anterior := flecha.get("carga_anterior_kNm"):
+            entradas.append(["Parcela adicional de longa duração",
+                             f"Na seção mista, M uniforme = {num(anterior[0])} kN·m e M central = "
+                             f"{num(anterior[1])} kN·m. Efeito lento integral de {num(flecha['efeito_residual_mm'],3)} mm "
+                             "incluído pela diferença entre longa e curta duração. Ver B.3.3 e L.1.2.1."])
         entradas.append(["Flecha de serviço",f"Viga biapoiada · flecha no meio do vão = {num(sum(flecha['parcelas_mm']),3)} mm · limite de projeto = {num(flecha['limite_mm'],3)} mm"])
     if p.bf_inferior is not None:
         entradas.insert(2,["Perfil soldado",f"d = {num(p.d,1)} mm · tw = {num(p.tw)} mm · mesas b × t superior {num(p.bf,1)} × {num(p.tf)} mm e inferior {num(p.bi,1)} × {num(p.ti)} mm"])

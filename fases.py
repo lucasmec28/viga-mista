@@ -111,18 +111,55 @@ def limite_fla(p, nome, fy):
     return min(zx, 1.5*wmin)*fy/(GA*1e6)
 
 
-def resistencia_aco(p, nome, fy, metodo, *, lb=None, cb=1.0, c2=0.0, zg=0.0, mcr=None, mrd=None, m1=None, m2=None, mcl=None):
+def limites_locais(p, nome, fy):
+    """D.2.2, Tabela D.1 e D.2.8. Flexão pelo eixo forte de I/H duplamente simétrico."""
+    teto = limite_fla(p, nome, fy)
+    if p.bf != p.bi or p.tf != p.ti or p.h_plana/p.tw > 5.70*sqrt(E/fy):
+        return dict(teto_aco=teto, criterio_flm="Conferir FLM e FLA na análise externa da seção. "
+                    "Teto automático restrito à plastificação e a 1,5 Wmín fy/γa1.")
+    w = p.inercia/(p.d/2)
+    mpl = propriedades(p, nome)[0]*fy/1e6
+    lam = p.bf/(2*p.tf)
+    lp = .38*sqrt(E/fy)
+    if nome in TORSOES:
+        lr = .83*sqrt(E/(.70*fy))
+        mcr = .69*E*w/(lam**2*1e6)
+    else:
+        kc = max(.35, min(.76, 4/sqrt(p.h_plana/p.tw)))  # Tabela 4, nota a
+        lr = .95*sqrt(E*kc/(.70*fy))
+        mcr = .90*E*kc*w/(lam**2*1e6)
+    def resistente(esbeltez, plastica, residual, mr, critico):
+        if esbeltez <= plastica:
+            return mpl/GA
+        if esbeltez <= residual:
+            return (mpl-(mpl-mr)*(esbeltez-plastica)/(residual-plastica))/GA
+        return critico/GA
+    flm = resistente(lam, lp, lr, .70*fy*w/1e6, mcr)
+    fla = resistente(p.h_plana/p.tw, 3.76*sqrt(E/fy), 5.70*sqrt(E/fy), fy*w/1e6, None)
+    def fmt(valor):
+        return f"{valor:.3f}".replace(".", ",")
+    criterio = (f"D.2.2 e Tabela D.1 • FLM com λ = {fmt(lam)}, λp = {fmt(lp)}, λr = {fmt(lr)}. "
+                f"Limite por FLA de {fmt(fla)} kN·m.")
+    return dict(teto_aco=min(teto,flm,fla), mrd_flm=flm, mrd_fla=fla,
+                criterio_flm=criterio)
+
+
+def resistencia_aco(p, nome, fy, metodo, *, lb=None, cb=1.0, c2=0.0, zg=0.0, mcr=None, mrd=None, m1=None, m2=None, mcl=None, ref_c2=""):
     """FLT pela alternativa de D.2.1. O termo de altura de carga segue NCCI SN003b, k=kw=1."""
     p.validar()
     validar_fy_perfil(fy)
     if metodo == EXTERNO:
         positivo(mrd,"MRd do perfil")
-        teto = limite_fla(p,nome,fy)
+        limites = limites_locais(p,nome,fy)
+        teto = limites["teto_aco"]
         if mrd > teto+1e-9:
             valor = f"{teto:.3f}".replace(".", ",")
-            raise ValueError(f"MRd informado supera o limite da seção de aço ({valor} kN·m). "
-                             "Confira a plastificação, 1,5 Wmín fy/γa1 e as instabilidades na verificação de projeto (5.4.2 e Anexo D).")
-        return dict(metodo=metodo, mrd=mrd, teto_aco=teto)
+            modo = ""
+            if teto < limite_fla(p,nome,fy):
+                modo = " por FLM" if teto == limites["mrd_flm"] else " por FLA"
+            raise ValueError(f"MRd informado supera o limite da seção de aço{modo} ({valor} kN·m). "
+                             "Confira plastificação, 1,5 Wmín fy/γa1 e instabilidades (5.4.2 e Anexo D).")
+        return dict(metodo=metodo, mrd=mrd, **limites)
     zx, iy, it, cw = propriedades(p, nome)
     if p.bf/(2*p.tf) > .38*sqrt(E/fy) or p.h_plana/p.tw > 3.76*sqrt(E/fy):
         raise ValueError("Mesa ou alma fora do domínio compacto do cálculo automático. Use o MRd de projeto incluindo FLM, FLA e FLT.")
@@ -154,6 +191,10 @@ def resistencia_aco(p, nome, fy, metodo, *, lb=None, cb=1.0, c2=0.0, zg=0.0, mcr
                                      "Consulte a Figura 2.1 de SN003b.")
                 if c2 is None or not isfinite(c2) or c2 < 0:
                     raise ValueError("O cálculo de carga superior requer C2 não negativo.")
+                if c2 == 0:
+                    if not isinstance(ref_c2, str) or not ref_c2.strip():
+                        raise ValueError("C2 nulo • justifique o efeito da altura da carga e identifique a análise de estabilidade ou informe Mcr.")
+                    dados["origem_c2"] = "C2 nulo • " + ref_c2.strip()
             # SN003b, eq. (1), duplamente simétrica. Forma racional evita cancelamento.
             termo = cw/iy+lb**2*G*it/(pi**2*E*iy)
             ex = c2*zg
@@ -171,6 +212,57 @@ def resistencia_aco(p, nome, fy, metodo, *, lb=None, cb=1.0, c2=0.0, zg=0.0, mcr
 
 DIST_SIMPL = "Esbeltez simplificada • L.2.5.7"
 DIST_MCR = "Mcr com distorção • análise de estabilidade"
+
+# NBR 8800, Tabela L.1. Linhas por razão dos momentos negativos menor/maior.
+_RAZOES_L1 = (0., .50, .75, 1.)
+_PSI_L1 = (.50, .75, 1., 1.25, 1.50, 1.75, 2., 2.25, 2.50)
+_CDIST_L1 = (
+    (2.00, 1.78, 1.65, 1.56, 1.50, 1.47, 1.43, 1.36, 1.35),
+    (1.96, 1.73, 1.59, 1.50, 1.44, 1.40, 1.37, 1.34, 1.32),
+    (1.94, 1.70, 1.56, 1.47, 1.41, 1.37, 1.34, 1.31, 1.29),
+    (1.92, 1.67, 1.53, 1.44, 1.38, 1.33, 1.30, 1.27, 1.24),
+)
+
+
+def _interpolar(eixo, valores, x):
+    for i, alto in enumerate(eixo[1:]):
+        if x <= alto:
+            t = (x-eixo[i])/(alto-eixo[i])
+            return valores[i] + t*(valores[i+1]-valores[i])
+    raise ValueError("Sem intervalo para interpolação.")
+
+
+def cdist_l1(vao, ze, pico, zd, mpos, me, md):
+    """Carga uniforme em todo o tramo e extremos não positivos. Momentos em módulo.
+
+    Com u = x/L, M(u) = Mpos - 4 M0 (u - upico)². Os valores nos extremos
+    fornecem M0 do tramo biapoiado e upico sem depender de uma carga adicional.
+    """
+    if any(v is None or not isfinite(v) for v in (vao, ze, pico, zd, mpos, me, md)):
+        raise ValueError("Cdist • informe os zeros, o pico positivo e os momentos dos dois apoios.")
+    if min(me,md) < 0 or max(me,md) <= 0 or mpos <= 0 or not 0 <= ze < pico < zd <= vao:
+        raise ValueError("Tabela L.1 • confira os momentos nos apoios e a região de momento positivo.")
+    a, b = sqrt(mpos+me), sqrt(mpos+md)
+    m0 = (a+b)**2/4
+    x = vao*a/(a+b)
+    semi = vao*sqrt(mpos)/(a+b)
+    # Tolerância de leitura para coordenadas exportadas em mm. A tabela é
+    # calculada pelos momentos, nunca pelo ajuste das posições informadas.
+    if max(abs(ze-(x-semi)), abs(pico-x), abs(zd-(x+semi))) > max(1., .001*vao):
+        sugestao = f"{x-semi:.1f} / {x:.1f} / {x+semi:.1f} mm".replace(".", ",")
+        raise ValueError(f"Tabela L.1 • para carga uniforme, os zeros e o pico seriam {sugestao} "
+                         "(zero, pico, zero). Confira a combinação. Para outro diagrama, informe Mcr com distorção.")
+    psi = max(me,md)/m0
+    razao = min(me,md)/max(me,md)
+    if not _PSI_L1[0]-1e-9 <= psi <= _PSI_L1[-1]+1e-9:
+        raise ValueError("Tabela L.1 • Ψ fora do intervalo de 0,50 a 2,50. Use Mcr com distorção.")
+    psi = min(_PSI_L1[-1], max(_PSI_L1[0], psi))
+    por_linha = [_interpolar(_PSI_L1, linha, psi) for linha in _CDIST_L1]
+    valor = _interpolar(_RAZOES_L1, por_linha, razao)
+    info = (f"M0 = {m0:.3f} kN·m, Ψ = {psi:.4f}, razão menor/maior = {razao:.4f}, "
+            f"Cdist = {valor:.5f}").replace(".", ",")
+    origem = "Tabela L.1 • carga uniforme em viga contínua, interpolação linear de L.2.5.5. " + info
+    return dict(cdist=valor, m0_kNm=m0, psi=psi, razao_extremos=razao, origem_cdist=origem)
 
 
 def secao_fissurada(c, area, cobr_eixo, es=ES_ARMADURA):

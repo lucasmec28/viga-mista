@@ -120,12 +120,12 @@ class InterfaceFechamento(unittest.TestCase):
             w(a,"number_input","Espaçamento longitudinal").set_value(100.)
             w(a,"number_input","Pós-cura de curta").set_value(25.)
             w(a,"number_input","M de carga uniforme em todo o vão · Pós-cura de curta duração").set_value(40.)
-            for k,v in (("obra/positivo/0/msd/kN·m",0.),("obra/negativo/0/msd/kN·m",0.),("obra/vsd",45.)):
+            for k,v in (("obra/positivo/0/msd/kN·m",0.),("obra/negativo/0/msd/kN·m",0.),("obra/vsd",0.)):
                 a.number_input(key="vm/0/"+k).set_value(v)
             a.run()
             w(a,"checkbox","Confirmei no modelo").check().run()
             self.assertFalse(a.success)
-            for p in ("Modelo e combinações","Conectores, costura e ligações","Laje e verificações de serviço"):
+            for p in ("Modelo e combinações","Origem do Ec informado","Conectores, costura e ligações","Laje e verificações de serviço"):
                 w(a,"text_input",p).set_value("Documento sintético / rev. 1")
             a.run()
             self.assertFalse(a.success)

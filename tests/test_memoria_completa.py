@@ -37,7 +37,7 @@ class EquacoesDaMemoria(TestCase):
     def test_equilibrio_rigidez_e_criterios(self):
         for ajustes in ({}, {"passo": 100, "primeira": 50}, {"largura_dir": 0, "largura_esq": 140},
                         {"paralelo": True, "pinos_linha": 2, "afast_transv": 80},
-                        {"altura_laje": 430, "ec": 90000, "fck": 55, "escorada": True},
+                        {"altura_laje": 430, "ec": 90000, "fck": 50, "escorada": True},
                         {"msd": 600, "altura_pino": 145}):
             with self.subTest(ajustes=ajustes):
                 caso = replace(referencia(), **ajustes)
