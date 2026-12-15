@@ -1,6 +1,18 @@
 # Viga mista LRO
 
-Verificador Streamlit em português para viga de piso I com mesas centradas na alma, prismática, biapoiada ou com momentos negativos nos apoios, de alma cheia compacta, com steel deck e pinos de cabeça soldados através da fôrma. ABNT NBR 8800:2024 com a Errata 1 de 25/02/2025. Versão 0.8.0.
+Verificador Streamlit em português para viga de piso I com mesas centradas na alma, prismática, biapoiada ou com momentos negativos nos apoios, de alma cheia compacta, com steel deck e pinos de cabeça soldados através da fôrma. ABNT NBR 8800:2024 com a Errata 1 de 25/02/2025. Versão 0.8.2.
+
+## Orientações e verificações da versão 0.8.2
+
+Passe o mouse sobre o ícone de interrogação ao lado dos campos para consultar a definição, a unidade e a referência. **Resultados e Robot → Símbolos e referências de cálculo** reúne as grandezas usadas nas verificações.
+
+- **Viga e laje** – Informe a cota da borda livre. Para um único pino no eixo da alma, o app aplica diretamente a menor cota conhecida quando todas as bordas estiverem definidas. Nos outros casos, confira o eixo do pino extremo e o laço aplicável.
+- **Conectores** – O app indica a faixa de altura instalada e uma sugestão geométrica arredondada. Confira a perda na soldagem. Abra **Medidas para este arranjo** para consultar os limites de espaçamento e de espessura da mesa. A faixa geométrica não inclui as folgas de execução.
+- **Nervuras paralelas** – Confira a largura livre no fundo, além de bF. Ao informar as cotas do trapézio, o app também verifica eventual estreitamento no topo. Para calcular folgas laterais, informe o desvio do centro do grupo em relação à mesa e à nervura e a folga exigida pelo procedimento de soldagem. Se essa conferência ficar externa, identifique o detalhe no fechamento.
+- **Nervuras perpendiculares** – O maior intervalo real entre estações determina a verificação das fixações. Quando houver fixações adicionais, informe o maior intervalo entre todas as fixações consecutivas. Uma lista manual regular mantém a verificação de costura d-d. Passo variável exige memória externa própria quando essa opção estiver ativa.
+- **Cargas concentradas e apoios** – O app calcula a resistência do aço à FLA para mesas iguais e alma compacta. Para mesas desiguais, forneça a resistência e sua referência. Nos apoios, confira M2 e MCL com sinal no mesmo diagrama, entre contenções efetivas. A inércia fissurada informada para o Robot e as tensões de serviço usam a mesma relação entre módulos.
+- **Flecha e arquivos** – Escolha L/divisor ou um limite fixo em mm. O primeiro acompanha o vão. O segundo exige confirmação após a mudança do vão ou a importação de limite antigo sem critério. O último CSV substitui o anterior mesmo antes da confirmação. Ao importar um caso antigo, confira as referências, os dados da fôrma e os diagramas antes de emitir nova memória.
+- **Memória completa** – A tela, o resumo e a última equação do Word incluem a flexão que governa o lote. A utilização da viga em ELU não resume a aprovação dos conectores nem do ELS. Verifique o status geral e as pendências.
 
 ## Execução
 
@@ -87,10 +99,9 @@ Para a mesma viga, use **Esforços e fases → Combinações adicionais · inter
 e cole o CSV do modelo: `combinacao;zero_esq_mm;pico_mm;zero_dir_mm;msd_kNm`.
 Importe regiões positivas por combinação, não a envoltória. É uma tabela resumida
 preparada a partir dos diagramas, não um importador direto de RTD nem do CSV bruto do Robot.
-A geometria e a distribuição regular de studs são as mesmas em todo o lote; use um caso
-por tramo e distribuição. No lote são verificadas apenas flexão positiva e interação mínima,
-não a distribuição em seções críticas com cargas concentradas, os apoios, o cortante ou ELS.
-O Word destaca o trecho governante do lote e o JSON mantém todos os resultados.
+Use a mesma geometria e a mesma distribuição de studs para todas as combinações do lote.
+O lote inclui flexão positiva, interação mínima e, se forem fornecidas em CSV separado, as seções críticas sob cargas concentradas.
+Verifique os apoios, o cortante e o ELS por caso. A memória identifica as combinações que governam a flexão e a interação. O JSON guarda os resultados por trecho.
 Sem confirmação de cobertura, o resultado não significa aprovação de todo o modelo.
 
 ## Fechamento com interação completa (0.8.0)

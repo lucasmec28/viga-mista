@@ -2,6 +2,9 @@
 from math import isfinite
 import re
 
+from calculo import E
+from fases import ES_ARMADURA, secao_fissurada
+
 COMPLETA = "Fechamento • exigir interação completa"
 ESTUDO = "Estudo • avaliar interação parcial"
 MODO = "Critério de fechamento"
@@ -49,12 +52,13 @@ def tensoes_elasticas_positivas(c,r,momentos):
     tensao_sup=1e6*sum(m*(y-p.d)/i for m,y,i in zip(momentos,ys,ii))
     return tensao_inf,tensao_sup
 
-def tensoes_elasticas_apoio(c, apoio, m_pre, m_pos, es=210000.):
+def tensoes_elasticas_apoio(c, apoio, m_pre, m_pos, es=None):
     """Flexão rara por fases no apoio. M positivo traciona a fibra inferior.
     Concreto tracionado desprezado; armadura elástica transformada para o aço do perfil.
     Sem crédito à armadura quando a resistência do apoio foi definida pelo aço isolado.
     """
-    from calculo import E
+    if es is None:
+        es = apoio.get("es", ES_ARMADURA)
     if not all(isfinite(x) for x in (m_pre,m_pos,es)) or m_pos>0 or es<=0:
         raise ValueError("Na seção negativa, informe o momento pós-cura negativo ou zero e o Es positivo.")
     p=c.perfil
@@ -65,10 +69,8 @@ def tensoes_elasticas_apoio(c, apoio, m_pre, m_pos, es=210000.):
     if "area" in apoio:
         if apoio.get("pinos",0)<apoio.get("exigidos",1):
             raise ValueError("A armadura no apoio exige interação completa comprovada pelos conectores.")
-        yr=p.d+c.altura_laje-apoio["cobr_eixo"]
-        ar=ns*apoio["area"]
-        y=(p.area*p.yc+ar*yr)/(p.area+ar)
-        i=p.inercia+p.area*(p.yc-y)**2+ar*(yr-y)**2
+        secao = secao_fissurada(c, apoio["area"], apoio["cobr_eixo"], es)
+        yr, y, i = secao["eixo_armadura"], secao["y_neg"], secao["ineg"]
     s0=1e6*(m_pre*p.yc/p.inercia+m_pos*y/i)
     sd=1e6*(m_pre*(p.yc-p.d)/p.inercia+m_pos*(y-p.d)/i)
     sr=1e6*ns*m_pos*(y-yr)/i if yr is not None else None

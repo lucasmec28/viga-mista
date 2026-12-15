@@ -5,12 +5,14 @@ from dataclasses import asdict
 
 import streamlit as st
 
-from fases import propriedades
+from ajudas import ajuda_campo, glossario_resultados
+from medidas import limite_fla, faixa_pino, faixa_transversal, limite_borda, conferir_folgas
 from cargas_area import ACAO_AREA, faixa_mm, preparar_cargas
-from interface_fases import BIAP, FIXA, apoio, concretagem, entrada, momento, resultados_apoio
+from interface_fases import BIAP, FIXA, apoio, concretagem, entrada, momento, resultados_apoio, orientar_apoios
 from arquivos import VERSAO, FORMATO, Formulario, ImportacaoInvalida, ler_caso
 from rastreio import assinatura, origem_json, assinatura_flecha, confirmacao_valida
-from diagramas import MODELO as MODELO_CSV, LIMITE as LIMITE_CSV, ler_diagramas, integrar_diagramas
+from diagramas import MODELO as MODELO_CSV
+from servico import limite_flecha, selecionar_diagramas, confirmar_diagramas
 from fechamento import COMPLETA, ESTUDO, MODO, REFERENCIAS, posicoes_reais, tensoes_elasticas_positivas, tensoes_elasticas_apoio, verificacoes_laco
 from interacao import MODELO as MODELO_ELU, REFERENCIA as REF_INTERACAO, ler_regioes, verificar_lote, MODELO_CRITICAS, criticas_lote
 from figuras import secao, longitudinal, detalhe_deck
@@ -22,7 +24,8 @@ from catalogos import (BITOLAS, SOB_ENCOMENDA, DECKS, NERVURAS, MODOS_BF, PINOS,
 st.set_page_config(page_title="Viga mista · LRO Engenharia", layout="wide")
 st.title("Verificação de viga mista")
 st.write("Viga I com steel deck e pinos com cabeça · ABNT NBR 8800:2024, Errata 1:2025")
-st.caption("Perfil I com alma centrada nas mesas, seção uniforme, de alma cheia compacta e sem furos. Flexão no eixo forte e cortante vertical em ELU normal. Se houver esforço normal relevante, flexão biaxial ou torção solicitante, verifique as interações no modelo estrutural. Os valores iniciais ilustram o preenchimento.")
+st.caption("Perfil I uniforme com alma centrada, compacta e sem furos. Flexão no eixo forte e cortante vertical em ELU normal. Verifique no modelo as interações com esforço normal, flexão biaxial ou torção. Os dados iniciais são um exemplo.")
+st.caption("Passe o mouse sobre o ícone de interrogação para ver a explicação e a referência. As sugestões de medidas acompanham a geometria informada.")
 
 @st.cache_data(max_entries=32,show_spinner=False)
 def desenhar_secao(caso,largura_definida=True):
@@ -41,7 +44,15 @@ def desenhar_nervura(caso,passo_nervuras,largura_mh=None,desvio=None):
 
 def validar_importacao(form):
     if st.session_state.get("conferir_json"):
-        if st.session_state["conferir_json"]=="integral" and set(form.valores)!=set(form.iniciais):
+        modo = st.session_state["conferir_json"]
+        diferencas = set(form.valores) ^ set(form.iniciais)
+        if modo == "migrar_08":
+            # Somente campos que mudaram de origem ou de visibilidade em 0.8.2.
+            diferencas -= {"mrakN·m", "mrakgf·m", "final/ref_mra", "final/mra/kN·m", "final/mra/kgf·m",
+                           "deck/fundo_livre/"+str(form.valores.get("Steel deck"))}
+            if form.valores.get("Pino alinhado diretamente sobre a alma"):
+                diferencas -= {"borda/"+k for k in ("dist","prova","area_laco","fy_laco","n_laco","aba_laco")}
+        if modo != "legado" and diferencas:
             raise ImportacaoInvalida("O conjunto de campos do JSON está incompleto ou incompatível com as opções selecionadas.")
         st.session_state.pop("conferir_json")
         st.session_state.pop("antes_da_importacao",None)
@@ -123,6 +134,7 @@ def exibir(form):
             larguras = []
             faixas = []
             bordas = []
+            cotas_borda = []
             for lado in ("esquerdo","direito"):
                 criterio = form.selectbox(f"Lado {lado}",["Viga vizinha","Borda livre","Viga vizinha e borda","Sem laje"],key="lado"+lado)
                 limites = [vao/8]
@@ -136,6 +148,8 @@ def exibir(form):
                     limites.append(borda)
                 if criterio == "Sem laje" or borda < vizinha:
                     bordas.append(lado)
+                    if borda < vizinha:
+                        cotas_borda.append(borda)
                 larguras.append(0 if criterio == "Sem laje" else min(limites))
                 faixas.append(faixa_mm(vizinha,borda,criterio == "Sem laje"))
             if fixa:
@@ -162,9 +176,12 @@ def exibir(form):
             geometria_deck = NERVURAS[deck]
             origem_bf = form.selectbox("Largura da nervura bF", MODOS_BF, key=f"origem_bF/{deck}")
             fundo_conservador = None
+            fundo_livre = topo_livre = None
             if origem_bf == MODOS_BF[0]:
                 bf = geometria_deck.bf
                 fundo_conservador = geometria_deck.fundo_conservador
+                if paralelo:
+                    fundo_livre = fundo_conservador
                 largura_ref = fundo_conservador if fundo_conservador is not None else bf
                 criterio_bf = geometria_deck.criterio
                 st.markdown(f"[Referência da largura da nervura]({geometria_deck.fonte})")
@@ -176,12 +193,17 @@ def exibir(form):
                 criterio_bf = "Informe as duas cotas do corte para calcular bF."
                 if fundo is not None and topo is not None:
                     bf, largura_ref = largura_trapezio(fundo, topo)
+                    if paralelo:
+                        fundo_livre, topo_livre = fundo, topo
                     criterio_bf = (f"Trapézio com fundo de {numero(fundo,1)} mm e topo de {numero(topo,1)} mm. "
                                    f"Largura em hF/2 = {numero(largura_ref,1)} mm. bF limitada à abertura no topo.")
             else:
                 bf = campo("Largura bF adotada no projeto (mm)",geometria_deck.bf,1,f"bF_manual/{deck}")
                 largura_ref = bf
                 criterio_bf = "Medida de projeto. Adotar a largura média limitada à abertura livre mínima no topo."
+            if paralelo and fundo_livre is None and origem_bf != MODOS_BF[1]:
+                fundo_livre = entrada(form,"Largura livre no fundo para os pinos (mm)",f"deck/fundo_livre/{deck}",.01)
+                st.caption("Use o corte da nervura de concreto. Se a abertura no topo for menor, use a opção de informar fundo e topo.")
             if bf is not None:
                 st.write(f"**bF adotada = {numero(bf,1)} mm**")
             st.caption(criterio_bf)
@@ -206,6 +228,15 @@ def exibir(form):
             instalado = campo("Altura do pino após a solda (mm) • dado de projeto",95,1,
                               ajuda="Comprimento instalado, medido da mesa à cabeça. Confirme a redução de comprimento para o sistema de soldagem.")
             cob = campo("Cobrimento superior requerido em projeto (mm)",10,10)
+            alt_min, alt_max, sugestao = faixa_pino(hf, altura, comercial, cob)
+            laje_min = max(hf+50, instalado+max(cob,10))
+            if sugestao is None:
+                st.warning(f"Sem altura de pino compatível. O mínimo instalado é {numero(alt_min,1)} mm. "
+                           f"Confira o comprimento comercial e uma laje de pelo menos {numero(max(hf+50,alt_min+cob),1)} mm.")
+            else:
+                st.caption(f"Altura instalada de {numero(alt_min,1)} a {numero(alt_max,1)} mm. "
+                           f"Sugestão geométrica de {numero(sugestao,1)} mm. Confirme a perda na solda com o fornecedor.")
+            st.caption(f"Laje mínima para o pino informado · {numero(laje_min,1)} mm, com capa ≥ 50 mm e cobrimento ≥ {numero(cob,1)} mm.")
             pos_stud = {}
             if not paralelo:
                 modo = form.radio("Posição do stud dentro da nervura",["Centrado","Deslocado do centro","Informar eₘₕ medido"],key="posição_pino")
@@ -229,7 +260,9 @@ def exibir(form):
                         emh = min(esquerda,direita)
                         pos_stud = {"w":largura_mh,"eixo":desvio,"largura_conservadora":conservador}
                         st.write(f"**eₘₕ adotado = {numero(emh,1)} mm** · folgas de cálculo {numero(esquerda,1)} e {numero(direita,1)} mm a hF/2.")
-                st.caption("L.4.2.1.3 · Figura L.13. A medida começa na lateral do fuste do stud Ø19 e termina na parede da fôrma, no sentido do cisalhamento.")
+                st.caption("L.4.2.1.3 · Figura L.13. Meça da lateral do fuste até a parede da fôrma no sentido do cisalhamento.")
+                if emh is not None and 0 <= emh < 50:
+                    st.caption("Para Rp = 0,75, procure garantir pelo menos 50 mm nos dois sentidos. Com a folga atual, o cálculo considera Rp = 0,60.")
             else:
                 emh = 0
             st.caption("Soldagem através da fôrma. A qualificação do procedimento para a obra consta em L.4.1.")
@@ -238,20 +271,40 @@ def exibir(form):
             grupo = form.selectbox("Pinos por estação transversal",[1,2,3])
             afast = campo("Espaçamento transversal eixo a eixo (mm)",80,1) if grupo > 1 else 0.0
             sobre = grupo == 1 and form.checkbox("Pino alinhado diretamente sobre a alma",value=False)
+            folgas_solda = None
+            conferir_solda = False
+            if paralelo:
+                with st.expander("Posição dos pinos e folgas de soldagem"):
+                    conferir_solda = form.checkbox("Calcular folgas laterais na mesa e no fundo",key="solda/calcular",
+                        help="A folga é a distância livre do contorno do fuste extremo até a borda da mesa ou a parede da fôrma. Confira o procedimento de soldagem qualificado e a ABNT NBR 8800:2024, L.4.1 e L.4.4.")
+                    if conferir_solda:
+                        st.caption("Use os maiores desvios do centro do grupo em módulo. Para um pino, use o eixo do fuste. O desenho continua esquemático.")
+                        desvio_mesa = 0. if sobre else entrada(form,"Desvio do grupo em relação ao eixo da alma (mm)","solda/mesa")
+                        desvio_fundo = entrada(form,"Desvio do grupo em relação ao centro do fundo (mm)","solda/fundo")
+                        folga_min = entrada(form,"Folga lateral mínima do procedimento (mm)","solda/folga")
+                        if p and None not in (fundo_livre,desvio_mesa,desvio_fundo,folga_min):
+                            folgas_solda = conferir_folgas(p.bf,fundo_livre,grupo,afast,desvio_mesa,desvio_fundo,folga_min)
+                            st.caption(f"Folgas disponíveis · mesa {numero(folgas_solda[0][2])} mm e fundo {numero(folgas_solda[1][2])} mm. Valor negativo indica interferência.")
+                    else:
+                        st.caption("O app compara a largura dos fustes com a mesa e a nervura. Para fechar o projeto, registre o detalhe que confirma a posição real e o espaço para a soldagem.")
+            fix_extra = False
             if paralelo:
                 passo = campo("Espaçamento longitudinal (mm)",250,1)
-                fix = passo
+                fix = None
             else:
                 modulo = form.number_input("Uma estação a cada quantas nervuras?",1,20,1)
                 passo = pitch*modulo
                 st.write(f"Passo longitudinal adotado: **{passo} mm**.")
                 fix_extra = form.checkbox("A fôrma tem fixações intermediárias adicionais")
-                fix = campo("Maior intervalo real entre fixações da fôrma (mm)",min(passo,450),1) if fix_extra else passo
+                titulo_fix = "Maior intervalo real entre fixações da fôrma (mm)"
+                fix = entrada(form,titulo_fix,titulo_fix,.01) if fix_extra else passo
+                st.caption("Distância máxima entre fixações da fôrma · 450 mm. Se houver fixações extras, informe o maior intervalo entre fixações consecutivas, incluindo os pinos.")
             primeira = campo("Primeira estação a partir do apoio esquerdo (mm)",100,1)
             st.caption("No padrão, a distribuição é uniforme. Pinos exatamente no limite do trecho não entram na contagem.")
             with st.expander("Informar posições reais dos studs (opcional)",expanded=False):
                 st.caption("Substitui a distribuição automática. Cole as abscissas em mm, desde o apoio esquerdo, separadas por espaços ou ponto e vírgula. A quantidade por estação e o menor QRd adotado precisam valer para a viga inteira.")
                 estacoes_texto = st.text_area("Posições das estações (mm)",value=estacoes_importadas,
+                                              help=ajuda_campo("Posições das estações"),
                                               max_chars=60_000,key=f"estacoes_reais/{form.revisao}")
                 erro_estacoes = ""
                 try:
@@ -260,13 +313,56 @@ def exibir(form):
                     erro_estacoes = str(erro)
                     estacoes = ()
                     st.error(erro_estacoes)
+            if len(estacoes) > 1:
+                maior = max(b-a for a,b in zip(estacoes,estacoes[1:]))
+                st.caption(f"Lista ativa · {len(estacoes)} estações. Maior intervalo entre estações de {numero(maior,1)} mm.")
+                if not paralelo and not fix_extra:
+                    fix = maior
+            if not paralelo and fix is not None and fix > 450:
+                st.warning(f"Fixações a cada {numero(fix,1)} mm excedem 450 mm. Reveja a distribuição ou detalhe fixações intermediárias.")
+            with st.expander("Medidas para este arranjo"):
+                max_long = 8*altura if paralelo else min(8*altura,915)
+                st.markdown(f"**Passo longitudinal dos pinos** · de 76 a {numero(max_long,1)} mm. Confira a quantidade necessária em cada trecho.")
+                if not sobre:
+                    st.markdown("**Mesa superior** · espessura mínima de 7,6 mm para o fuste Ø19 fora do eixo da alma.")
+                if paralelo:
+                    b_min = 50+76*(grupo-1) if hf >= 40 else 50
+                    st.markdown(f"**Largura bF** · mínimo de {b_min} mm. Os fustes ocupam {numero((grupo-1)*afast+19,1)} mm no fundo da nervura.")
+                    if fundo_livre is not None:
+                        st.caption(f"Fundo livre de {numero(fundo_livre,1)} mm. Confira a posição real da nervura e a folga para soldar.")
+                if grupo>1 and p:
+                    lo,hi = faixa_transversal(p.bf,fundo_livre,topo_livre,grupo)
+                    if hi < lo:
+                        st.warning(f"Não cabem {grupo} pinos na largura disponível. Para o mínimo de 76 mm entre eixos, são necessários {19+76*(grupo-1)} mm livres, antes das folgas de montagem.")
+                    else:
+                        st.markdown(f"**Entre eixos transversais** · de {numero(lo,1)} a {numero(hi,1)} mm. O máximo é geométrico, sem folgas.")
+                        if hi>80:
+                            st.caption("Comece com 80 mm entre eixos e confira as folgas de montagem e soldagem.")
+                st.caption("Limites de detalhamento da NBR 8800:2024, L.2.6, L.4.3 e L.4.4. Sugestões geométricas dependem do detalhe executivo.")
         costura = False
         dist_borda = None
         prova_borda = ""
         laco = None
+        erro_borda = ""
         if bordas:
             st.info("Viga de borda: meça do eixo do stud à borda livre (mínimo de 114 mm para Ø19), não do eixo da viga.")
-            dist_borda = entrada(form,"Menor distância do eixo do stud à borda livre (mm)","borda/dist")
+            rotulo_borda = "Menor distância do eixo do stud à borda livre (mm)"
+            teto_borda = limite_borda(cotas_borda,p.bf,grupo,afast,sobre) if p else None
+            if sobre and len(cotas_borda)==len(bordas):
+                dist_borda = min(cotas_borda)
+                st.number_input(rotulo_borda, value=float(dist_borda), format="%.2f", disabled=True,
+                                key=f"borda_alinhada/{form.revisao}/{dist_borda}",help=ajuda_campo(rotulo_borda))
+                st.caption("O pino está no eixo da alma. A distância vem da borda livre informada em Viga e laje.")
+            else:
+                dist_borda = entrada(form,rotulo_borda,"borda/dist")
+                if teto_borda is not None:
+                    if teto_borda < 0:
+                        st.warning("O grupo ultrapassa o espaço disponível junto à borda. Confira a largura da mesa e o arranjo.")
+                    else:
+                        st.caption(f"Pelas cotas informadas, a maior distância possível é {numero(teto_borda)} mm. Confirme o eixo do pino extremo no detalhe.")
+                    if dist_borda is not None and dist_borda>teto_borda+1e-6:
+                        erro_borda = "Borda • a distância informada é incompatível com a posição dos pinos e a largura da mesa."
+                        st.warning(erro_borda)
             if dist_borda is not None and dist_borda >= 114:
                 if dist_borda < 300:
                     st.caption("Verifique armadura em laço, costura e ancoragem (L.1.3.7).")
@@ -286,6 +382,8 @@ def exibir(form):
             costura = form.checkbox("Verificar a armadura de costura • viga interna com laje nos dois lados")
             if costura:
                 st.caption("Seção d-d da Figura L.2. Use armadura superior transversal contínua e ancorada dos dois lados. O cálculo considera apenas a altura da capa na área resistente, despreza a contribuição da chapa e as reduções favoráveis da demanda.")
+                if altura>hf:
+                    st.caption(f"Mínimo por plano d-d · {numero(altura-hf,1)} mm²/m. A resistência ao fluxo longitudinal pode exigir área maior.")
                 cs = st.columns(3)
                 with cs[0]:
                     at_metro = campo("Área superior transversal por plano (mm²/m)",75)
@@ -300,6 +398,16 @@ def exibir(form):
             unid = form.radio("Unidade dos momentos",["kN·m","kgf·m"],horizontal=True)
             conv = 1 if unid == "kN·m" else form.selectbox("Conversão de 1 kgf para N",[10.0,9.80665])/1000
             faltas = []
+            if len(estacoes) == 1 and not paralelo and not fix_extra:
+                faltas.append("Fôrma • uma única estação não define o intervalo entre fixações. Confira o detalhe.")
+            if erro_borda:
+                faltas.append(erro_borda)
+            if conferir_solda and not folgas_solda:
+                faltas.append("Soldagem • preencha os desvios, a largura no fundo e a folga do procedimento.")
+            if paralelo and fundo_livre is None:
+                faltas.append("Nervura paralela • informe a largura livre no fundo em Viga e laje.")
+            if fix_extra and fix is None:
+                faltas.append("Fôrma • informe o intervalo real entre as fixações em Conectores.")
             apoios = {}
             reversao = ""
             prova_reversao = ""
@@ -316,6 +424,7 @@ def exibir(form):
                             apoios[lado] = apoio(form,p,nome,fy,lado,unid,conv)
                         except ValueError as erro:
                             faltas.append("Apoio "+lado+" — "+str(erro))
+                orientar_apoios(form, apoios, vao, ze, xmax, zd, msd, unid, conv)
             else:
                 ze, zd = 0.0, vao
                 msd = campo(f"Momento positivo máximo de cálculo ({unid})",120/conv,0,"msd"+unid)*conv
@@ -338,7 +447,7 @@ def exibir(form):
                                    "text/csv",on_click="ignore")
                 lote_elu = st.text_area("Regiões positivas ELU (opcional)",value=lote_importado,
                                         key=f"lote_elu/{form.revisao}",max_chars=300_000,
-                                        placeholder=MODELO_ELU.strip())
+                                        help=ajuda_campo("Regiões positivas ELU"),placeholder=MODELO_ELU.strip())
             st.caption("Use resultantes da seção composta. Em casca com offset, componha a flexão e o binário axial do aço e da laje em um único eixo de referência. O momento isolado da barra representa somente uma parcela.")
             crit = form.checkbox("Há cargas concentradas em seções intermediárias",key="final/concentradas" if fixa else None)
             if completa and not crit:
@@ -348,17 +457,29 @@ def exibir(form):
                     faltas.append("Studs • declare se há seções críticas conforme L.4.3.1.")
             criticas = []
             picos_concidentes = 0
-            mra = None
+            mra = origem_mra = None
             if crit:
+                if p and p.bf==p.bi and p.tf==p.ti and p.h_plana/p.tw > 3.76*(200000/fy)**.5:
+                    faltas.append("FLA • alma fora do domínio automático. Confira a esbeltez do perfil.")
+                    st.warning("Alma fora do domínio compacto. A resistência automática não se aplica a esta seção.")
+                elif p and p.bf==p.bi and p.tf==p.ti:
+                    mra = limite_fla(p,nome,fy)
+                    origem_mra = "Cálculo automático para alma compacta, menor entre Zx e 1,5 Wmín, multiplicado por fy/γa1."
+                    titulo_mra = f"Ma,Rd do perfil isolado para FLA ({unid})"
+                    st.number_input(titulo_mra, value=mra/conv, format="%.3f", disabled=True,
+                                    key=f"mra_auto/{form.revisao}/{mra}/{conv}/{unid}",help=ajuda_campo(titulo_mra))
+                    st.caption(origem_mra)
+                elif p:
+                    teto = limite_fla(p,nome,fy)
+                    st.caption(f"Mesas desiguais. Informe a resistência calculada no projeto. Limite superior da seção de {numero(teto/conv,3)} {unid}.")
+                    mra = momento(form,"Ma,Rd do aço para FLA","final/mra",unid,conv,.001)
+                    origem_mra = form.text_input("Referência de Ma,Rd para FLA","",key="final/ref_mra",help=ajuda_campo("Ma,Rd")).strip()
+                    if mra is None or not origem_mra:
+                        faltas.append("Seções críticas • informe Ma,Rd para FLA e a referência do cálculo.")
+                    if mra is not None and mra>teto+1e-6:
+                        faltas.append("Seções críticas • Ma,Rd supera o limite da seção. Confira o perfil e as unidades.")
+                        mra = None
                 if fixa:
-                    if p and p.bf==p.bi and p.tf==p.ti:
-                        zx,_,_,_ = propriedades(p,nome)
-                        mra = min(zx,1.5*p.inercia/(p.d/2))*fy/1.1e6
-                        st.write(f"Ma,Rd do aço para FLA, no domínio de alma compacta: **{numero(mra)} kN·m**.")
-                    else:
-                        mra = momento(form,"Ma,Rd do aço para FLA","final/mra",unid,conv,.001)
-                        if mra is None:
-                            faltas.append("Seções críticas • falta Ma,Rd do aço para FLA.")
                     qtd = form.number_input("Seções com cargas concentradas na região positiva",1,30,1,key="final/ncrit")
                     for j in range(qtd):
                         pos = entrada(form,f"Carga {j+1} • x desde o apoio esquerdo (mm)",f"final/crit/{j}/x")
@@ -372,14 +493,13 @@ def exibir(form):
                             else:
                                 criticas.append((pos,m))
                 else:
-                    mra = campo(f"Ma,Rd do perfil isolado para FLA ({unid})",100/conv,0.01,"mra"+unid)*conv
                     qtd = form.number_input("Número de seções críticas adicionais",0,30,1)
                     for j in range(qtd):
                         x = campo(f"Seção {j+1} • x desde o apoio esquerdo (mm)",vao/4,0.01)
                         m = campo(f"Seção {j+1} • momento da mesma combinação ({unid})",80/conv,0,"mcrit"+str(j)+unid)*conv
                         if abs(x-xmax)<1e-7 and abs(m-msd)<1e-6:
                             picos_concidentes += 1
-                        else:
+                        elif mra is not None:
                             criticas.append((x,m))
                 st.caption("Inclua as seções de carga concentrada da região positiva em ambos os lados. Se a carga estiver exatamente na seção de M máximo, ela já está coberta pela verificação principal.")
             lote_criticas = ""
@@ -389,7 +509,7 @@ def exibir(form):
                     st.download_button("Baixar cabeçalho CSV das seções críticas",MODELO_CRITICAS,
                                        "secoes_criticas_elu.csv","text/csv",on_click="ignore")
                     lote_criticas = st.text_area("Seções críticas do lote",value=criticas_importadas,max_chars=300_000,
-                                                key=f"lote_criticas/{form.revisao}",placeholder=MODELO_CRITICAS.strip())
+                                                help=ajuda_campo("Seções críticas do lote"),key=f"lote_criticas/{form.revisao}",placeholder=MODELO_CRITICAS.strip())
         with b:
             st.subheader("Construção e serviço")
             tipo = form.selectbox("Condição construtiva",["Esforços relevantes no aço antes da cura","Escorada conforme L.1.1.2 g"])
@@ -440,7 +560,8 @@ def exibir(form):
             flecha = form.checkbox("Conferir flecha (ELS)",key="Conferir flecha relativa obtida no Robot")
             momentos_flecha = []
             modo_diagramas = False
-            csv_novo = None
+            base_diagramas = f"origem_diagramas/{form.revisao}"
+            criterio_flecha = None
             if flecha:
                 manual = "Informar flecha relativa do Robot"
                 simples = "Calcular pelos momentos de serviço"
@@ -449,19 +570,12 @@ def exibir(form):
                 metodo = form.radio("Como verificar a flecha",opcoes,key="método_flecha")
                 modo_diagramas = metodo == avancado
                 if modo_diagramas:
-                    with st.expander("Diagramas de serviço (opcional)",expanded=True):
+                    with st.expander("Diagramas de serviço por fase", expanded=True):
                         st.caption("Exporte os incrementos assinados da mesma combinação de serviço. Cada fase inserida cobre o vão completo entre os mesmos apoios finais, com M em kN·m e I efetivo em cm⁴ por trecho. Não some novamente os pesos anteriores à cura na fase pós-cura.")
                         st.caption("Aço, curta e longa são parcelas incrementais (omita as ausentes). Para cargas distribuídas, refine o diagrama para que a interpolação linear represente a curvatura. Com mudança de apoios, use somente diagramas de incrementos compatíveis, incluindo a retirada das escoras. Caso contrário informe a flecha verificada externamente.")
                         st.download_button("Baixar cabeçalho do CSV", MODELO_CSV, "diagrama_els.csv","text/csv",
                                            key="diagrama_modelo",on_click="ignore")
-                        arq = st.file_uploader("Diagramas de serviço",type=["csv"],key=f"diagrama/{form.revisao}")
-                        if arq is not None:
-                            try:
-                                if arq.size > LIMITE_CSV:
-                                    raise ValueError("CSV de diagramas acima de 200 kB.")
-                                csv_novo = arq.getvalue().decode("utf-8-sig")
-                            except (UnicodeError,ValueError) as erro:
-                                faltas.append("ELS • CSV inválido: "+str(erro))
+                        csv_atual = selecionar_diagramas(base_diagramas, diagramas_importados, faltas)
                     delta = None
                 elif metodo==simples:
                     st.caption("Viga biapoiada, com rigidez constante ao longo do vão em cada fase. Informe os momentos positivos no meio do vão da combinação de serviço da flecha. Separe por fase e origem da carga. Use zero nas parcelas ausentes.")
@@ -479,7 +593,8 @@ def exibir(form):
                     if delta is None:
                         faltas.append("ELS • informar a flecha relativa do modelo por fases.")
                     st.caption("Informe o deslocamento relativo à corda dos apoios, incluindo os incrementos por fase.")
-                delta_lim = campo("Limite aplicável à flecha verificada (mm)",vao/350,0.01)
+                criterio_flecha = limite_flecha(form, vao, numero)
+                delta_lim = criterio_flecha["limite_mm"]
     entradas_area, conversao_area = None, None
     with t3, st.expander("Cargas por área → cargas lineares", expanded=False):
         st.caption("Para carga uniforme na laje transferida a esta viga. Usa meia distância à viga vizinha, limitada pela borda quando houver. Lado sem laje contribui com zero. Não usa a largura efetiva nem o limite L/8.")
@@ -490,7 +605,7 @@ def exibir(form):
             st.warning("O JSON contém cargas por área inválidas. Informe os valores novamente.")
             cargas_importadas = None
         opcional = st.checkbox("Inserir cargas por área (kN/m²)",value=cargas_importadas is not None,
-                               key=f"cargas_area/ativa/{form.revisao}")
+                               help=ajuda_campo("Inserir cargas por área"),key=f"cargas_area/ativa/{form.revisao}")
         esquerda, direita = [x/1000 for x in faixas]
         st.write(f"Faixa tributária: **{numero(esquerda,3)} + {numero(direita,3)} = {numero(esquerda+direita,3)} m**.")
         if opcional:
@@ -503,7 +618,7 @@ def exibir(form):
                     valor = (cargas_importadas or {}).get(chave)
                     entradas_area[chave] = st.number_input(f"{fase} • {classe} (kN/m²)",
                         value=None if valor is None else float(valor),
-                        min_value=-1e9,max_value=1e9,format="%.4f",key=f"cargas_area/{form.revisao}/{chave}")
+                        help=ajuda_campo(f"{fase} • {classe} (kN/m²)"),min_value=-1e9,max_value=1e9,format="%.4f",key=f"cargas_area/{form.revisao}/{chave}")
             conversao_area = preparar_cargas(entradas_area,faixas)
             if conversao_area["linhas"]:
                 st.dataframe([{"Fase":x["fase"],"Carregamento":x["classe"],
@@ -514,6 +629,7 @@ def exibir(form):
     validar_importacao(form)
     st.session_state["ultimo_formulario"] = form.valores.copy()
 
+    registro_diagramas = None
     dados_diagramas = None
     resultado_diagramas = None
     campos_flecha = dict(form.valores)
@@ -521,30 +637,13 @@ def exibir(form):
         campos_flecha["estacoes_reais_conferidas"] = estacoes_texto.strip()
     with t3:
         if modo_diagramas:
-            base = f"origem_diagramas/{form.revisao}"
-            antigo = st.session_state.get(base,diagramas_importados)
-            sig = assinatura_flecha(campos_flecha,"operacao")
-            atual = antigo if isinstance(antigo,dict) and isinstance(antigo.get("csv"),str) else {}
-            csv_txt = csv_novo if csv_novo is not None else atual.get("csv")
-            if csv_txt is not None:
-                try:
-                    diags = ler_diagramas(csv_txt,vao)
-                except (ValueError,ArithmeticError) as erro:
-                    faltas.append("ELS • "+str(erro))
-                else:
-                    if csv_txt == atual.get("csv") and confirmacao_valida(atual,sig):
-                        dados_diagramas = atual
-                    else:
-                        origem = st.text_input("Origem dos diagramas: modelo/revisão e combinação",
-                            key=base+"/"+sig+"/origem",max_chars=240).strip()
-                        if st.button("Confirmar diagramas para os dados atuais",key=base+"/"+sig+"/sim",disabled=not origem):
-                            dados_diagramas = {"csv":csv_txt,"assinatura":sig,"referencia":origem}
-                            st.session_state[base] = dados_diagramas
-                    if dados_diagramas:
-                        resultado_diagramas = integrar_diagramas(diags,vao)
-                        st.caption("Diagramas confirmados: "+dados_diagramas["referencia"])
+            registro_diagramas, dados_diagramas, resultado_diagramas = confirmar_diagramas(
+                base_diagramas, csv_atual, campos_flecha, vao, p, faltas, numero)
             if dados_diagramas is None:
                 verificacoes_externas.append("Operação • importe e confirme os diagramas de serviço atuais.")
+        else:
+            st.session_state[base_diagramas] = None
+        st.session_state.setdefault("origem_caso", {})["diagramas_ativos_els"] = registro_diagramas
         candidatas = {}
         if flecha and not momentos_flecha and delta is not None:
             candidatas["operacao"] = ("Operação", delta)
@@ -562,7 +661,7 @@ def exibir(form):
                 with st.expander(f"{rotulo} • confirmar origem da flecha",expanded=False):
                     st.warning(f"{valor:.2f} mm aguardando confirmação para os dados atuais.".replace(".",","))
                     fonte = st.text_input("Modelo/revisão e combinação de serviço",
-                        key=base_key+"/"+hash_atual+"/texto",max_chars=240).strip()
+                        key=base_key+"/"+hash_atual+"/texto",help=ajuda_campo("Modelo/revisão e combinação de serviço"),max_chars=240).strip()
                     if st.button("Confirmar valor informado",key=base_key+"/"+hash_atual+"/botao",disabled=not fonte):
                         confirmacoes[fase] = {"assinatura":hash_atual,"referencia":fonte}
                         st.session_state[base_key] = confirmacoes[fase]
@@ -573,7 +672,8 @@ def exibir(form):
 
     caso_json={"formato":FORMATO,"versão":VERSAO,"formulario":form.valores,**rastreio,
                "confirmacoes_els":confirmacoes,
-               "diagramas_ativos_els":dados_diagramas or diagramas_importados,
+               "diagramas_ativos_els":registro_diagramas,
+               "criterio_flecha":criterio_flecha,
                "regioes_positivas_elu":lote_elu.strip(),
                "estacoes_informadas":estacoes_texto.strip(),
                "secoes_criticas_lote_csv":lote_criticas.strip()}
@@ -598,7 +698,8 @@ def exibir(form):
         return
     caso = Caso(p,vao,fy,fck,ec,hf,altura,*larguras,bf,paralelo,19,fu,instalado,comercial,cob,
                 grupo,emh,passo,primeira,afast,sobre,fix,msd,vsd,xmax,escorada,ze,zd if fixa or reversao.startswith("Sim") else None,
-                largura_por_vao=not fixa, exige_completa=completa, estacoes_reais=estacoes)
+                largura_por_vao=not fixa, exige_completa=completa, estacoes_reais=estacoes,
+                fixacoes_adicionais=fix_extra, fundo_livre=fundo_livre, topo_livre=topo_livre)
     largura_definida = not fixa or (ze is not None and zd is not None and 0 <= ze < zd <= vao)
     corte = desenhar_secao(caso,largura_definida)
     nervura = desenhar_nervura(caso,pitch,pos_stud.get("w"),pos_stud.get("eixo"))
@@ -637,6 +738,8 @@ def exibir(form):
             else:
                 verificacoes_externas.append("Modo Estudo • resultados não constituem fechamento de projeto.")
             checks = [q for q in r["checks"] if q[0]!="Grau mínimo de interação"]
+            if folgas_solda:
+                checks.extend(folgas_solda)
             checks.extend((f"Interação mínima • trecho {t['lado']} (caso principal)",t["minimo"],t["eta"],
                            "fração",REF_INTERACAO) for t in r["interacao_trechos"])
             lote = []
@@ -670,14 +773,14 @@ def exibir(form):
             if completa and lote and crit and lote_criticas.strip():
                 h_loc = assinatura({"caso":asdict(caso),"lote":lote_elu,"secoes":lote_criticas,"mra":mra})
                 confirm_locais = st.checkbox("Confirmei todas as seções críticas aplicáveis no lote",
-                                              value=confirm_locais_importada==h_loc,
+                                              value=confirm_locais_importada==h_loc,help=ajuda_campo("Seções críticas do lote"),
                                               key=f"cobertura_locais/{form.revisao}/{h_loc}")
                 caso_json["cobertura_secoes_criticas_lote"] = h_loc if confirm_locais else None
             hash_cobertura = assinatura({"caso":asdict(caso),"regioes":lote_elu.strip(),"origem":obra})
             cobertura = st.checkbox("Confirmei no modelo que os dados acima cobrem todas as regiões positivas ELU aplicáveis", 
                                     value=cobertura_importada==hash_cobertura,
                                     key=f"cobertura_elu/{form.revisao}/{hash_cobertura}",
-                                    help="Esta confirmação cobre somente flexão positiva e interação mínima. Verifique à parte as demais seções ou combinações de apoio, cortante, cargas concentradas e ELS.")
+                                    help="Esta confirmação cobre flexão positiva e interação mínima. Confira à parte apoios, cortante, cargas concentradas e ELS. Consulte a ABNT NBR 8800:2024, L.2.3 e L.4.3.")
             caso_json["cobertura_interacao_elu"] = hash_cobertura if cobertura else None
             if not cobertura:
                 verificacoes_externas.append("Interação dos studs • checagem restrita às regiões e combinações informadas; cobertura do modelo não confirmada.")
@@ -698,17 +801,19 @@ def exibir(form):
             if not fixa:
                 if reversao in ("Não conferido","Sim, pendente") or (reversao == "Sim, verificado à parte" and not prova_reversao.strip()):
                     verificacoes_externas.append("Operação • conferir momento negativo interno na envoltória.")
-            if costura:
-                if estacoes:
-                    verificacoes_externas.append("Costura • passo variável fora do cálculo d-d numérico; verificar externamente.")
-                else:
-                    checks.extend(costura_transversal(caso,r,at_metro,fys,dens))
+            costura_externa = costura and not r["malha_uniforme"]
+            if costura_externa:
+                st.warning("Costura com passo variável. O app não calculou a seção d-d. Verifique o fluxo local e registre a memória externa.")
+                if not completa:
+                    verificacoes_externas.append("Costura • passo variável exige verificação externa.")
+            elif costura:
+                checks.extend(costura_transversal(caso,r,at_metro,fys,dens))
             if checar_obra:
                 checks.extend(checks_obra)
             resultados_els_apoios = []
             for lado, negativas in apoios.items():
                 try:
-                    verificacoes, detalhe = resultados_apoio(caso,r,nome,lado,negativas)
+                    verificacoes, detalhe = resultados_apoio(caso,r,nome,lado,negativas,apoios,unid,conv)
                 except ValueError as erro:
                     faltas.append(str(erro))
                 else:
@@ -746,7 +851,9 @@ def exibir(form):
             checks.append(("Tração de serviço na mesa inferior",tensao,fy,"MPa","L.1.2.3 / L.2.3.2"))
         memoria_flecha = None
         pendente_flecha = bool(momentos_flecha) and not any(q or pnt for q,pnt in momentos_flecha)
-        if pendente_flecha:
+        if criterio_flecha and criterio_flecha.get("pendente"):
+            faltas.append("ELS • confirme o limite fixo de flecha para o vão atual.")
+        elif pendente_flecha:
             faltas.append("ELS • falta informar os momentos para a flecha.")
             st.info("Preencha os momentos de serviço para concluir a verificação da flecha.")
         elif flecha and momentos_flecha:
@@ -775,11 +882,16 @@ def exibir(form):
         externos_confirmados = False
         if completa:
             exigencias = list(REFERENCIAS)
+            if paralelo and not conferir_solda:
+                exigencias = [(k,t+" • posição e folgas de soldagem" if k=="detalhe" else t,d)
+                              for k,t,d in exigencias]
             if fixa or reversao.startswith("Sim"):
                 exigencias.append(("els_negativo","ELS em regiões negativas","Tensões no aço e, se considerada, na armadura longitudinal; fissuração, rigidez da seção e fases usadas no modelo."))
             if crit and lote and not confirm_locais:
                 exigencias.append(("concentradas_lote","Seções críticas no lote","Verificação L.4.3.1 junto às cargas concentradas por combinação, com identificação das seções e forças transferidas."))
-            resumo = assinatura({"caso":asdict(caso),"formulario":form.valores,"ELU":lote_elu,"secoes_elu":lote_criticas,"ELS":dados_diagramas,
+            if costura_externa:
+                exigencias.append(("costura_variavel","Costura com passo variável","Indique a memória externa com fluxo, armadura, ancoragem e superfícies verificadas. Consulte L.1.3.4 a L.1.3.6 e a Figura L.2."))
+            resumo = assinatura({"versao":VERSAO,"caso":asdict(caso),"formulario":form.valores,"ELU":lote_elu,"secoes_elu":lote_criticas,"ELS":dados_diagramas,
                                 "confirmacoes":confirmacoes})
             legado = referencias_importadas.get("assinatura")==resumo
             valores = referencias_importadas.get("referencias",{}) if legado else {}
@@ -787,7 +899,7 @@ def exibir(form):
                 st.caption("Referências externas não são recalculadas pelo app. Cite documento/revisão e item do responsável. Ao alterar as entradas, confirme novamente.")
                 for chave,titulo,descricao in exigencias:
                     ref = st.text_input(titulo,value=valores.get(chave,"") if isinstance(valores,dict) and isinstance(valores.get(chave),str) else "",
-                                        help=descricao,max_chars=240,key=f"fechamento/{form.revisao}/{resumo}/{chave}").strip()
+                                        help=ajuda_campo(titulo,complemento=descricao),max_chars=240,key=f"fechamento/{form.revisao}/{resumo}/{chave}").strip()
                     if ref:
                         refer_fechamento[chave]=dict(titulo=titulo,referencia=ref)
                     else:
@@ -795,31 +907,29 @@ def exibir(form):
                 if len(refer_fechamento)==len(exigencias):
                     assinatura_refs = assinatura(refer_fechamento)
                     externos_confirmados = st.checkbox("O responsável conferiu e considera atendidas as verificações externas referenciadas",
-                        key=f"fechamento/confirmado/{form.revisao}/{resumo}/{assinatura_refs}",
+                        help=ajuda_campo("O responsável conferiu"),key=f"fechamento/confirmado/{form.revisao}/{resumo}/{assinatura_refs}",
                         value=legado and referencias_importadas.get("confirmacao")==assinatura_refs)
                     if not externos_confirmados:
                         verificacoes_externas.append("Fechamento • falta confirmação do responsável pelas verificações externas.")
                 else:
                     assinatura_refs = None
-            if "detalhe" in refer_fechamento:
-                verificacoes_externas = [q for q in verificacoes_externas if not q.startswith("Costura • passo variável")]
             caso_json["referencias_fechamento"] = dict(assinatura=resumo,referencias={k:v["referencia"] for k,v in refer_fechamento.items()},
                                                                  confirmacao=assinatura_refs if externos_confirmados else None)
         atendem = all(sol <= disp+1e-9 for _,sol,disp,_,_ in checks)
         if faltas:
-            st.warning("VERIFICAÇÃO PENDENTE · "+" ".join(faltas))
+            st.warning("**VERIFICAÇÃO PENDENTE**\n\n- "+"\n- ".join(faltas))
         if verificacoes_externas:
-            st.info("VERIFICAÇÃO PARCIAL · "+" ".join(verificacoes_externas))
+            st.info("**VERIFICAÇÃO PARCIAL**\n\n- "+"\n- ".join(verificacoes_externas))
         if atendem and not faltas and not verificacoes_externas:
             st.success("Atende às verificações calculadas. Os complementos foram confirmados pelo responsável e não são recalculados pelo app.")
         elif not atendem:
             st.error("REPROVADO nas verificações executadas. Critérios que não atendem: "+" · ".join(criterio for criterio,s,d,_,_ in checks if s>d+1e-9)+".")
         mr,qr,uso = st.columns(3)
-        mr.metric("MRd positivo",f"{numero(r['mrd'],1)} kN·m")
-        qr.metric("QRd por pino",f"{numero(r['q'],1)} kN")
+        mr.metric("MRd positivo",f"{numero(r['mrd'],1)} kN·m",help=ajuda_campo("MRd positivo"))
+        qr.metric("QRd por pino",f"{numero(r['q'],1)} kN",help=ajuda_campo("QRd por pino"))
         governante = criterio_governante_viga(checks)
         indice = utilizacao(governante)
-        uso.metric("Utilização máxima da viga · ELU final",numero(indice))
+        uso.metric("Utilização máxima da viga · ELU final",numero(indice),help=ajuda_campo("Utilização máxima da viga · ELU final"))
         uso.caption(f"{governante[0]} · {numero(governante[1])} / {numero(governante[2])} = {numero(100*indice,1)} %")
         elu_obra = [item for item in checks_obra if item[3] in ("kN","kN·m")]
         if elu_obra:
@@ -832,7 +942,11 @@ def exibir(form):
                    "Razão":numero(utilizacao((l,s,d,u,ref))) if d>0 else ("∞" if s>d else "0,00"),
                    "Resultado":"Atende" if s<=d+1e-9 else "Não atende","Referência":ref} for l,s,d,u,ref in checks]
         st.dataframe(tabela,hide_index=True,width="stretch")
-        st.subheader("Interação mínima dos studs por trecho")
+        with st.expander("Símbolos e referências de cálculo"):
+            colunas = st.columns(2)
+            for i, (simbolo, texto) in enumerate(glossario_resultados()):
+                colunas[i%2].markdown(f"**{simbolo}**  \n{texto}")
+        st.subheader("Interação mínima dos studs por trecho",help="Razão entre a força transferível pelos conectores e a necessária à interação completa. Consulte a ABNT NBR 8800:2024, L.2.3.1.1.2 e L.4.3.")
         if completa:
             st.caption("Critério adotado para fechamento: interação completa (100%) dos dois lados do pico de momento em cada região. Esse é o escopo escolhido para o fechamento, não um mínimo universal da norma.")
         st.caption("Os studs são contados entre o máximo positivo e o zero adjacente de cada lado, sem contar pinos exatamente no limite. Os demais critérios de detalhamento continuam aplicáveis.")
@@ -842,6 +956,10 @@ def exibir(form):
                        "Studs disponíveis":t["n"],"Mínimo de studs":t["minimo_pinos"],
                        "η disponível (%)":numero(100*t["eta"]),"η mínimo (%)":numero(100*t["minimo"]),
                        "Resultado":"Atende" if t["atende"] else "Não atende"} for t in trechos],hide_index=True,width="stretch")
+        deficits = [f"{t['lado']} · faltam {t['minimo_pinos']-t['n']} pinos"
+                    for t in r["interacao_trechos"] if t["n"]<t["minimo_pinos"]]
+        if deficits:
+            st.caption("Caso principal com o QRd atual · " + " / ".join(deficits) + ". Se mudar o grupo ou a posição dos pinos, confira o novo QRd.")
         if crit_interacao:
             st.write(f"**Crítico no lote:** {crit_interacao['combinacao']}, lado {crit_interacao['lado']} · "
                      f"{crit_interacao['n']} studs disponíveis de {crit_interacao['minimo_pinos']} mínimos.")
@@ -860,8 +978,10 @@ def exibir(form):
         if fixa:
             for t in detalhes_fases:
                 if t["titulo"].startswith("Momento negativo •"):
-                    if "ineg" in t:
-                        st.write(f"{t['titulo']} · I fissurada (aço e armadura longitudinal) = **{numero(t['ineg']/1e4,1)} cm⁴**.")
+                    if "ineg" in t and t["pinos"]>=t["exigidos"]:
+                        st.write(f"{t['titulo']} · I fissurada (aço e armadura longitudinal, Es/E = 210/200) = **{numero(t['ineg']/1e4,1)} cm⁴**.")
+                    elif "ineg" in t:
+                        st.warning(f"{t['titulo']} · rigidez mista indisponível para o Robot. Faltam conectores para mobilizar a armadura.")
                     else:
                         st.write(f"{t['titulo']} · I do perfil isolado = **{numero(p.inercia/1e4,1)} cm⁴**.")
         st.write(f"Entre M máximo e as seções de momento nulo: **{r['ne']} pinos** à esquerda e **{r['nd']} pinos** à direita. Total instalado: **{r['n_total']}**. Para interação completa, cada trecho necessita de **{r['n_integral']}** pinos com o QRd calculado.")
@@ -878,8 +998,15 @@ def exibir(form):
             pendencias.append("Verificar as ligações que transmitem os momentos de apoio, ancoragens, fissuração e a compatibilidade da rigidez com o modelo global.")
         if bordas:
             pendencias[0] = "Viga de borda. Conferir costura, ancoragem e distância da borda livre ao eixo do pino extremo (mínimo de 114 mm para Ø19). Para distância inferior a 300 mm, dimensionar a armadura em laço conforme L.1.3.7."
-        if costura:
+        if costura_externa:
+            pendencias[0] = "Costura com passo variável. Verificação externa do fluxo local, da armadura e da ancoragem. O app não calculou a seção d-d."
+        elif costura:
             pendencias[0] = "Conferir a ancoragem e disposição da armadura de costura. A checagem numérica se refere ao mecanismo d-d de viga interna."
+        if paralelo:
+            if folgas_solda:
+                pendencias.append(f"Desvios do centro do grupo na mesa e na nervura de {numero(desvio_mesa)} e {numero(desvio_fundo)} mm. Folga lateral exigida pelo procedimento de {numero(folga_min)} mm. Conferir também o espaço entre pinos e a execução da solda.")
+            else:
+                pendencias.append("Conferir a posição real dos eixos e as folgas laterais da soldagem no detalhe executivo. O cálculo de largura ocupada considera somente os fustes.")
         if not serv:
             pendencias.append("A tensão de serviço por fase depende dos momentos da combinação rara.")
         if not flecha or pendente_flecha:
@@ -892,7 +1019,7 @@ def exibir(form):
                  "borda":dict(distancia_mm=dist_borda,referencia=prova_borda) if bordas else None,
                  "resultado_diagramas_els":resultado_diagramas,
                  "interacao_trechos":r["interacao_trechos"],"interacao_lote":lote,
-                 "interacao_lote_critico":crit_interacao,"secoes_criticas_lote":locais_lote,
+                 "interacao_lote_critico":crit_interacao,"interacao_lote_flexao":crit_flexao if lote else None,"secoes_criticas_lote":locais_lote,
                  "modo_fechamento":modo_fechamento,"referencias_externas_registradas":list(refer_fechamento.values()),
                  "tensoes_els_apoios":resultados_els_apoios,"externos_confirmados":externos_confirmados,
                  "flecha_por_momentos":memoria_flecha,"posição_stud":pos_stud,"utilização_ELU_viga":indice,"critério_ELU_viga":governante[0],
@@ -901,11 +1028,13 @@ def exibir(form):
                  "espessura_chapa_mm":esp,"pino":marca,"fonte_deck":fonte_deck,"fonte_pino":ficha["fonte"],
                  "entrada_mm_MPa_kNm_kN":asdict(caso),"verificações":tabela,"I_curta_cm4":r["curta"].ief/1e4,
                  "I_longa_cm4":r["longa"].ief/1e4,"estações_mm":r["posicoes"],"seções_críticas":criticas,
-                 "costura":dict(At_mm2_m=at_metro,fy_MPa=fys,densidade_kg_m3=dens) if costura else None,
+                 "costura":dict(At_mm2_m=at_metro,fy_MPa=fys,densidade_kg_m3=dens) if costura and not costura_externa else None,
+                 "costura_externa":costura_externa,"origem_Ma_Rd_FLA":origem_mra,
                  "construção":checks_obra if checar_obra else None,"Ma_Rd_FLA_kNm":mra,"momentos_ELS_kNm":momentos if all(m is not None for m in momentos) else None,"verificações_complementares":pendencias}
         st.subheader("Arquivos do caso")
         baixar_json(dados)
-        nivel=st.radio("Memória de cálculo",["Simplificada","Detalhada","Completa"],horizontal=True)
+        nivel=st.radio("Memória de cálculo",["Simplificada","Detalhada","Completa"],horizontal=True,
+                       help="A simplificada destaca os resultados principais e as reprovações. A detalhada inclui as verificações individuais. A completa acrescenta equações editáveis no Word.")
         blocos=conteudo(caso,r,checks,dados,pendencias,(corte,elevacao,nervura),nivel)
         arq=f"{arquivo_base}_MC_{nivel.lower()}"
         cpdf,cdocx=st.columns(2)
@@ -930,7 +1059,7 @@ with st.expander("Abrir caso em JSON"):
             st.session_state["revisao"]=st.session_state.get("revisao",0)+1
             st.session_state["avisos_importacao"]=avisos
             versao_importada=json.loads(arquivo.getvalue()).get("versão")
-            st.session_state["conferir_json"]="legado" if versao_importada in ("0.1.0","0.2.0","0.3.0","0.4.0","0.4.1","0.5.0","0.6.0","0.7.0") else "integral"
+            st.session_state["conferir_json"]="legado" if versao_importada in ("0.1.0","0.2.0","0.3.0","0.4.0","0.4.1","0.5.0","0.6.0","0.7.0") else ("migrar_08" if versao_importada in ("0.8.0","0.8.1") else "integral")
             st.rerun()
 if erro_importacao := st.session_state.pop("erro_importacao",None):
     st.error(erro_importacao)

@@ -2,10 +2,11 @@
 import json
 from math import isfinite
 
+from ajudas import ajuda_campo
 from fechamento import ESTUDO, MODO
 from catalogos import BITOLAS, DECKS, MODOS_BF, PINOS
 
-VERSAO = "0.8.1"
+VERSAO = "0.8.2"
 FORMATO = "lro.viga-mista/1"
 LIMITE = 8_000_000
 
@@ -88,6 +89,19 @@ def ler_caso(conteudo):
     if dados.get("versão") != VERSAO and MODO not in campos:
         campos[MODO]=ESTUDO
         avisos.append("Caso anterior aberto em Estudo para manter as hipóteses de interação. Selecione Fechamento para exigir interação completa e registrar as verificações complementares.")
+    if dados.get("versão") != VERSAO:
+        if campos.get("Nervuras em relação à viga") == "Paralelas":
+            campos.setdefault("solda/calcular",False)
+        if campos.get("Conferir flecha relativa obtida no Robot") and "Limite aplicável à flecha verificada (mm)" in campos:
+            campos.setdefault("flecha/criterio","Limite fixo em mm")
+            avisos.append("O limite anterior foi preservado em mm. Reconfirme o valor ou selecione L / divisor para acompanhar o vão.")
+        if any(k.startswith(("mrak","final/mra/")) for k in campos):
+            avisos.append("Confira Ma,Rd nas seções críticas. O app recalcula perfis simétricos e solicita a referência para mesas desiguais.")
+        if "borda/dist" in campos and campos.get("Pino alinhado diretamente sobre a alma"):
+            avisos.append("Confira a borda e os laços. A distância de um pino alinhado segue a cota conhecida da laje.")
+        if campos.get("A fôrma tem fixações intermediárias adicionais"):
+            campos["Maior intervalo real entre fixações da fôrma (mm)"] = None
+            avisos.append("Reinforme o intervalo entre fixações adicionais. O arquivo antigo podia conter um valor sugerido.")
     return campos, avisos
 
 
@@ -177,6 +191,7 @@ class Formulario:
 
     def _campo(self, metodo, label, padrao, validar, opcoes=None, **kwargs):
         campo = kwargs.pop("key",None) or label
+        kwargs["help"] = ajuda_campo(label,campo,kwargs.get("help"))
         chave = f"vm/{self.revisao}/{campo}"
         valor = self.iniciais.get(campo,padrao)
         if not validar(valor):

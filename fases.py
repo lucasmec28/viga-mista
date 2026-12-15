@@ -5,6 +5,7 @@ from calculo import E, GA
 from propriedades_gerdau import TORSOES
 
 G = 77_000.0
+ES_ARMADURA = 210_000.0  # MPa, NBR 6118, 8.3.5, na ausência de ensaio específico.
 CONTINUA = "Mesa comprimida continuamente contida"
 CENTRO = "Lb • cargas na meia altura ou momentos de extremidade"
 TOPO = "Lb • carga transversal acima da meia altura"
@@ -84,14 +85,26 @@ DIST_SIMPL = "Esbeltez simplificada • L.2.5.7"
 DIST_MCR = "Mcr com distorção • análise de estabilidade"
 
 
+def secao_fissurada(c, area, cobr_eixo, es=ES_ARMADURA):
+    """Seção homogeneizada para E do perfil. Ordenadas a partir da face inferior."""
+    positivo(area, "área efetiva e ancorada")
+    positivo(es, "módulo de elasticidade da armadura")
+    if not 0 < cobr_eixo < c.altura_laje - c.hf:
+        raise ValueError("O eixo da armadura deve estar na capa acima das nervuras.")
+    p = c.perfil
+    yr = p.d + c.altura_laje - cobr_eixo
+    area_eq = (es / E) * area
+    y = (p.area * p.yc + area_eq * yr) / (p.area + area_eq)
+    ix = p.inercia + p.area * (p.yc - y)**2 + area_eq * (yr - y)**2
+    return dict(es=es, area_equiv=area_eq, eixo_armadura=yr, y_neg=y, ineg=ix)
+
+
 def negativo_misto(c, r, nome, lado, area, fys, cobr_eixo, metodo, *, cdist=None, mcr=None):
     """L.2.4/L.2.5. Perfil duplamente simétrico, LNP dentro da alma plana."""
     p = c.perfil
     zx, _, _, _ = propriedades(p, nome)
-    positivo(area,"área efetiva e ancorada")
+    secao = secao_fissurada(c, area, cobr_eixo)
     positivo(fys,"resistência característica das barras")
-    if not 0 < cobr_eixo < c.altura_laje-c.hf:
-        raise ValueError("O eixo da armadura deve estar na capa acima das nervuras.")
     fyd, fsd = c.fy/GA, fys/1.15
     ts = area*fsd
     desloc = ts/(2*p.tw*fyd)
@@ -127,5 +140,4 @@ def negativo_misto(c, r, nome, lado, area, fys, cobr_eixo, metodo, *, cdist=None
     else:
         raise ValueError("Apoio inválido.")
     n = c.pinos_linha*sum(ini+1e-7 < x < fim-1e-7 for x in r["posicoes"])
-    ineg=p.inercia+p.area*area*braco**2/(p.area+area)
-    return dict(**dados, ineg=ineg, lam=lam, chi=chi, mrd=chi*msec, pinos=n, exigidos=ceil(ts/(r["q"]*1000)))
+    return dict(**dados, **secao, lam=lam, chi=chi, mrd=chi*msec, pinos=n, exigidos=ceil(ts/(r["q"]*1000)))

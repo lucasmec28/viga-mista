@@ -32,10 +32,14 @@ def trecho_aco(form, p, nome, fy, titulo, chave, unid, conv, msd, mesa):
         st.caption("Modelo de garfos nos limites do trecho, com contenção lateral e à torção e empenamento livre. "
                    "O ponto de momento nulo, a escora vertical e a divisão da barra no Robot só delimitam Lb se houver contenção eficaz.")
         if metodo == TRACIONADA:
-            st.caption("5.4.2.4 a · mesa superior continuamente contida e tracionada em pelo menos uma extremidade. Forças transversais orientadas para baixo, em direção à mesa livre. O momento negativo informado é |M1|, extremo que mais comprime a mesa livre. Use sinal negativo quando a mesa inferior estiver comprimida.")
+            st.caption("5.4.2.4 a · mesa superior continuamente contida e tracionada em pelo menos uma extremidade. Forças transversais para baixo, em direção à mesa livre. Use sinal negativo quando a mesa inferior estiver comprimida.")
+            if chave.startswith("final/"):
+                st.caption("Meça Lb desde este apoio até a outra contenção. Se for o vão inteiro, M2 é o momento assinado do apoio oposto. O maior momento de compressão da mesa livre será usado como M1 no cálculo.")
+            else:
+                st.caption("Informe em |M1| o momento no extremo que mais comprime a mesa livre.")
             opt["m1"]=-msd
             for id_,simbolo in (("m2","M2 na outra extremidade"),("mcl","MCL no centro de Lb")):
-                v = form.number_input(f"{simbolo} ({unid}, com sinal) • "+titulo,value=None,key=chave+"/"+id_+"/"+unid)
+                v = form.number_input(f"{simbolo} ({unid}, com sinal) • "+titulo,value=None,format="%.3f",key=chave+"/"+id_+"/"+unid)
                 opt[id_] = None if v is None else v*conv
         elif metodo == CENTRO:
             opt["cb"] = form.number_input("Cb do trecho • "+titulo, min_value=.01, value=1.0,key=chave+"/cb",
@@ -66,6 +70,11 @@ def trecho_aco(form, p, nome, fy, titulo, chave, unid, conv, msd, mesa):
         extras["referencia_contencao"] = referencia.strip()
     if msd is None or p is None or metodo not in metodos or any(v is None for v in opt.values()):
         return None
+    if metodo == TRACIONADA and chave.startswith("final/") and opt["m2"] < opt["m1"]:
+        # O extremo que governa pode ser o oposto ao apoio onde começou a leitura.
+        extras["m_outro"] = opt["m2"]
+        opt["m1"], opt["m2"] = opt["m2"], opt["m1"]
+        st.caption("O outro extremo governa a compressão da mesa livre. Para a FLT do trecho, os extremos foram reordenados conforme 5.4.2.4 a.")
     dados = resistencia_aco(p,nome,fy,metodo,**opt)
     return dict(**dados, **extras, titulo=titulo, msd=msd, mesa=mesa)
 
@@ -141,7 +150,92 @@ def apoio(form,p,nome,fy,lado,unid,conv):
     return {"titulo":titulo,"msd":msd,"mista":args}
 
 
-def resultados_apoio(c,r,nome,lado,entrada):
+def _numero(valor):
+    return f"{valor or 0:.3f}".rstrip("0").rstrip(".").replace(".", ",")
+
+
+def _momento_texto(m, unid, conv):
+    return f"{_numero(m/conv)} {unid}"
+
+
+def _pontos_trecho(lado, lb, vao):
+    # Coordenadas sempre referidas ao apoio esquerdo, inclusive no trecho direito.
+    if lado == "esquerdo":
+        return (("M2", lb), ("MCL", lb/2))
+    return (("M2", vao-lb), ("MCL", vao-lb/2))
+
+
+def _momento_conhecido(x, apoios, vao, ze, xmax, zd, msd):
+    """Somente valores conhecidos do diagrama. Não interpola entre cargas."""
+    for lado, pos in (("esquerdo", 0.), ("direito", vao)):
+        if abs(x-pos) <= .001:
+            momento_apoio = apoios.get(lado, {}).get("msd")
+            if momento_apoio is not None:
+                return -momento_apoio, "apoio " + lado
+    for pos, valor, rotulo in ((ze, 0., "primeiro zero"), (zd, 0., "segundo zero"),
+                               (xmax, msd, "máximo positivo")):
+        if pos is not None and valor is not None and abs(x-pos) <= .001:
+            return valor, rotulo
+    return None, None
+
+
+def orientar_apoios(form, apoios, vao, ze, xmax, zd, msd, unid, conv):
+    """Mostra os valores conhecidos mesmo enquanto se preenchem M2 e MCL."""
+    for lado in ("esquerdo", "direito"):
+        chave = "final/"+lado
+        lb = form.valores.get(chave+"/lb")
+        if not lb or form.valores.get(chave+"/estabilidade") != TRACIONADA:
+            continue
+        if lb > vao + .001:
+            st.caption(f"**Apoio {lado}** · Lb ultrapassa o vão de {_numero(vao)} mm. Confira as contenções ou use análise externa.")
+            continue
+        dicas = []
+        for campo, x in _pontos_trecho(lado, lb, vao):
+            valor, origem = _momento_conhecido(x, apoios, vao, ze, xmax, zd, msd)
+            if valor is not None:
+                dicas.append(f"{campo} = {_momento_texto(valor, unid, conv)} ({origem})")
+            else:
+                dicas.append(f"leia {campo} em x = {_numero(x)} mm a partir do apoio esquerdo")
+        st.caption(f"**Apoio {lado}** · " + " · ".join(dicas))
+
+
+def validar_diagrama_apoio(c, lado, dados, apoios, unid="kN·m", conv=1.):
+    """Confronta os pontos de 5.4.2.4 a com a mesma combinação do tramo final."""
+    lb = dados["lb"]
+    if lb > c.vao + .001:
+        raise ValueError(f"Apoio {lado} • Lb ultrapassa o vão de {_numero(c.vao)} mm. Para um trecho que abrange outros vãos, use a análise externa de estabilidade.")
+    leituras = {"M2": dados.get("m_outro", dados["m2"]), "MCL": dados["mcl"]}
+    # Campos de momento com três casas na unidade escolhida.
+    tolerancia = .0005 * conv + 1e-9
+    for campo, x in _pontos_trecho(lado, lb, c.vao):
+        lido = leituras[campo]
+        esperado, origem = _momento_conhecido(x, apoios, c.vao, c.nulo_esq, c.x_max, c.fim_positivo, c.msd)
+        local = f"Apoio {lado} • {campo} em x = {_numero(x)} mm"
+        if esperado is not None:
+            if abs(lido-esperado) > tolerancia or lido*esperado < 0:
+                raise ValueError(f"{local} deve ser {_momento_texto(esperado, unid, conv)} ({origem}). Confira o sinal e a combinação.")
+        elif c.nulo_esq < x < c.fim_positivo:
+            if lido <= 0 or lido > c.msd + tolerancia:
+                raise ValueError(f"{local} está entre os zeros. Informe um momento positivo de até {_momento_texto(c.msd, unid, conv)}.")
+        elif lido >= 0:
+            raise ValueError(f"{local} está na região negativa. Confira o sinal, o trecho destravado e os zeros da combinação.")
+        else:
+            # O modelo de tramo pressupõe máximos negativos nos respectivos apoios.
+            extremo = "esquerdo" if x < c.nulo_esq else "direito"
+            limite = apoios.get(extremo, {}).get("msd")
+            if limite is not None and -lido > limite + tolerancia:
+                raise ValueError(f"{local} supera em módulo o momento do apoio {extremo}, {_momento_texto(-limite, unid, conv)}. Confira o diagrama da combinação.")
+    outro = "direito" if lado == "esquerdo" else "esquerdo"
+    oposto = apoios.get(outro, {}).get("aco") or {}
+    if abs(lb-c.vao) <= .001:
+        if apoios.get(outro, {}).get("msd") is None:
+            raise ValueError(f"Apoio {lado} • informe o momento no apoio {outro} para conferir M2.")
+        if (oposto.get("metodo") == TRACIONADA and abs(oposto["lb"]-c.vao) <= .001
+                and abs(dados["mcl"]-oposto["mcl"]) > tolerancia):
+            raise ValueError("MCL difere entre os apoios. Ambos os trechos cobrem o vão inteiro e têm o mesmo centro.")
+
+
+def resultados_apoio(c,r,nome,lado,entrada,apoios=None,unid="kN·m",conv=1.):
     titulo,msd=entrada["titulo"],entrada["msd"]
     if msd == 0:
         return [],None
@@ -152,6 +246,9 @@ def resultados_apoio(c,r,nome,lado,entrada):
         checks.append(("Interação completa • apoio "+lado,dados["exigidos"],dados["pinos"],"un.","L.2.4.2 / L.4.3"))
     if msd is None or dados is None:
         raise ValueError("Completar solicitação e estabilidade do apoio "+lado+".")
+    if dados["metodo"] == TRACIONADA:
+        validar_diagrama_apoio(c, lado, dados, apoios or {}, unid, conv)
+        msd = -dados["m1"]
     dados=dict(dados,titulo=titulo,msd=msd,mesa="inferior")
     ref = "L.2.4 / L.2.5" if "mista" in entrada else "L.1.1.2 d / 5.4.2"
     checks.append((titulo,msd,dados["mrd"],"kN·m",ref))

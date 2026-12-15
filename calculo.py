@@ -102,7 +102,7 @@ class Caso:
     primeira: float
     afast_transv: float
     sobre_alma: bool
-    passo_fix_forma: float
+    passo_fix_forma: float | None  # intervalo combinado declarado se houver fixações adicionais
     msd: float  # kN.m, flexão positiva
     vsd: float  # kN, módulo
     x_max: float
@@ -112,6 +112,9 @@ class Caso:
     largura_por_vao: bool = False
     exige_completa: bool = False
     estacoes_reais: tuple = ()
+    fixacoes_adicionais: bool = False
+    fundo_livre: float | None = None
+    topo_livre: float | None = None
 
     @property
     def base_largura(self):
@@ -182,6 +185,8 @@ def verifica(c):
         raise ValueError("Confira fck (20–90 MPa), posição do primeiro pino e seção de M máximo.")
     if min(c.largura_esq, c.largura_dir, c.msd, c.vsd, c.emh) < 0:
         raise ValueError("O módulo considera momento positivo e cortante em módulo.")
+    if any(v is not None and (not isfinite(v) or v <= 0) for v in (c.fundo_livre, c.topo_livre)):
+        raise ValueError("Confira as aberturas livres da nervura, em mm.")
     if c.pinos_linha not in (1, 2, 3):
         raise ValueError("O arranjo admite uma a três linhas transversais de pinos por estação.")
     if not 0 <= c.nulo_esq < c.x_max < c.fim_positivo <= c.vao:
@@ -216,6 +221,14 @@ def verifica(c):
     intervalos = [x2-x1 for x1,x2 in zip(posicoes,posicoes[1:])]
     passo_min = min(intervalos) if intervalos else c.passo
     passo_max = max(intervalos) if intervalos else c.passo
+    # A lista pode simplesmente ser outra forma de descrever a distribuição regular.
+    uniforme = not c.estacoes_reais or (len(intervalos) > 0 and passo_max-passo_min <= 1e-6
+        and max(posicoes[0], c.vao-posicoes[-1]) <= passo_max+1e-6)
+    passo_fix = None
+    if not c.paralelo:
+        passo_fix = c.passo_fix_forma if c.fixacoes_adicionais else passo_max
+        if passo_fix is not None and (not isfinite(passo_fix) or passo_fix <= 0):
+            raise ValueError("Informe o maior intervalo efetivo entre as fixações da fôrma, em mm.")
     if c.estacoes_reais and not c.paralelo:
         if any(abs((x-c.primeira)/c.passo-round((x-c.primeira)/c.passo))*c.passo>.1 for x in posicoes):
             raise ValueError("Há estações fora da malha de nervuras adotada. Para arranjo irregular transversal, use o passo de uma nervura e uma primeira estação alinhada.")
@@ -256,11 +269,20 @@ def verifica(c):
         checks.append(("Espaçamento transversal mínimo", 4*c.diametro, c.afast_transv, "mm", "L.4.3.4"))
         checks.append(("Ocupação transversal pelos fustes", (c.pinos_linha-1)*c.afast_transv+c.diametro,
                        p.bf, "mm", "Geometria da mesa"))
+    if c.paralelo:
+        ocupacao = (c.pinos_linha-1)*c.afast_transv+c.diametro
+        if c.fundo_livre is not None:
+            checks.append(("Ocupação no fundo da nervura", ocupacao, c.fundo_livre,
+                           "mm", "Geometria da nervura"))
+        if c.topo_livre is not None and (c.fundo_livre is None or c.topo_livre < c.fundo_livre):
+            checks.append(("Ocupação no topo da nervura", ocupacao, c.topo_livre,
+                           "mm", "Geometria da nervura"))
     if not c.sobre_alma or c.pinos_linha > 1:
         checks.append(("Diâmetro × espessura da mesa", c.diametro, 2.5*p.tf, "mm", "L.4.4.1"))
-    if not c.paralelo:
-        checks.append(("Fixações da fôrma contra arrancamento", c.passo_fix_forma, 450, "mm", "L.2.6.2"))
+    if passo_fix is not None:
+        checks.append(("Fixações da fôrma contra arrancamento", passo_fix, 450, "mm", "L.2.6.2 b"))
     return dict(b=b, tc=tc, q=q/1000, qc=qc/1000, qs=qs/1000, rg=rg, rp=rp, ne=ne, nd=nd,
+                malha_uniforme=uniforme, passo_min=passo_min, passo_max=passo_max, passo_fix_forma=passo_fix,
                 n_total=len(posicoes)*c.pinos_linha, posicoes=posicoes, fhd=fhd/1000,
                 n_integral=ceil(fhd/q), eta=eta, eta_min=eta_min, eta_requerida=eta_requerida, bloco=bloco, mrd=mrd, vrd=vrd,
                 interacao_trechos=por_lado(c.nulo_esq,c.x_max,c.fim_positivo,ne,nd,q,fhd,eta_requerida),
@@ -283,7 +305,7 @@ def secao_critica(c, r, x, momento, mrd_fla):
 
 def costura_transversal(c, r, at_metro, fys, densidade):
     """Limite conservador na seção d-d (duas superfícies). Resultados em N/mm = kN/m."""
-    if c.estacoes_reais:
+    if not r["malha_uniforme"]:
         raise ValueError("Costura numérica não abrange passo variável. Verifique a distribuição local e as superfícies aplicáveis externamente.")
     if c.paralelo or min(c.largura_esq,c.largura_dir) <= 0:
         raise ValueError("A verificação d-d implementada exige viga interna com nervuras transversais.")

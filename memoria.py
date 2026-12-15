@@ -20,7 +20,10 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Table, TableStyle, Image, Spacer
 
 from arquivos import VERSAO
-from equacoes import desenvolvimento, inserir_formula, inserir_criterio
+from calculo import E
+from equacoes import (desenvolvimento, inserir_formula, inserir_criterio, utilizacao,
+                       criterio_governante_viga, costura_calculada, nome_criterio_elu, pico_flexao_lote)
+from medidas import faixa_transversal
 
 FONTE = Path(get_data_path()) / "fonts" / "ttf"
 for familia,arquivo in [("VigaSans","DejaVuSans.ttf"),("VigaBold","DejaVuSans-Bold.ttf")]:
@@ -37,15 +40,18 @@ def num(v, casas=2):
     return f"{v:,.{casas}f}".translate(str.maketrans(",.",".,"))
 
 
-def utilizacao(linha):
-    _,s,d,_,_=linha
-    if d <= 0:
-        return inf if s>d else 0.0
-    return s/d
-
-
-def criterio_governante_viga(checks):
-    return max((linha for linha in checks if (linha[0] in ("Momento positivo","Cortante vertical") or linha[0].startswith(("Momento negativo • apoio","Momento positivo • ")))),key=utilizacao)
+def resumo_flexao_lote(meta):
+    """O pico de maior MSd/MRd pode diferir do trecho crítico para a interação."""
+    pico=pico_flexao_lote(meta)
+    lados=[t for t in meta["interacao_lote"] if (t["combinacao"],t["pico_mm"]) ==
+           (pico["combinacao"],pico["pico_mm"])]
+    trechos=" · ".join(
+        f"lado {t['lado']} de {num(t['inicio_mm'])} a {num(t['fim_mm'])} mm "
+        f"com {t['n']} pinos e η = {num(100*t['eta'])}%" for t in lados)
+    return (f"Maior utilização na flexão positiva do lote • {pico['combinacao']} "
+            f"com pico em x = {num(pico['pico_mm'])} mm. "
+            f"MSd = {num(pico['msd_kNm'])} kN·m e MRd = {num(pico['mrd_kNm'])} kN·m "
+            f"({num(100*pico['msd_kNm']/pico['mrd_kNm'])}%). Trechos do pico • {trechos}.")
 
 
 def grupo(linha):
@@ -74,7 +80,7 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
     blocos=[("titulo","Memória de cálculo de viga mista"),
             ("p",f"{meta['viga']}  |  {nivel}  |  {fonte}"),
             ("status",f"{status} nas verificações executadas"),
-            ("p",f"Maior utilização em flexão e cortante após a cura: {governante[0]} · {num(governante[1])} / {num(governante[2])} = {num(utilizacao(governante))} ({num(utilizacao(governante)*100,1)}%). "
+            ("p",f"Maior utilização em flexão e cortante após a cura • {nome_criterio_elu(governante[0],meta)} · {num(governante[1])} / {num(governante[2])} ≈ {num(utilizacao(governante),4)} ({num(utilizacao(governante)*100)}%). "
                  f"{len(checks)-len(falhas)} de {len(checks)} critérios atendidos. As verificações complementares constam ao final."),
             ("h","Seção e dados de projeto"),("img",figuras[0])]
     entradas=[["Perfil e vão",f"{meta['perfil']}  ·  L = {num(c.vao,0)} mm"],
@@ -87,6 +93,32 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
         entradas.append(["Vínculos finais",meta["vinculo"]])
     if c.nulo_dir is not None:
         entradas.append(["Região de momento positivo",f"Zeros em x = {num(c.nulo_esq)} e {num(c.fim_positivo)} mm. Le = {num(c.le_positivo)} mm."])
+    if meta.get("Ma_Rd_FLA_kNm") is not None:
+        origem=meta.get("origem_Ma_Rd_FLA")
+        entradas.append(["Carga concentrada • L.4.3.1",
+                         f"Resistência do aço à flambagem local da alma (FLA) "
+                         f"Ma,Rd = {num(meta['Ma_Rd_FLA_kNm'])} kN·m."
+                         + (f" {origem}" if origem else "")])
+    if not c.paralelo:
+        intervalo=r["passo_fix_forma"]
+        texto=(f"Maior intervalo entre fixações de {num(intervalo)} mm." if intervalo is not None
+               else "Pendente. Informar o maior intervalo considerando também as fixações adicionais.")
+        texto+=" Limite de 450 mm para nervuras perpendiculares à viga."
+        if intervalo is not None and intervalo > 450:
+            texto+=" Rever as estações ou prever fixações intermediárias."
+        entradas.append(["Ancoragem da fôrma • L.2.6.2 b",texto])
+    elif c.fundo_livre is not None or c.topo_livre is not None:
+        larguras=" e ".join(f"{num(valor)} mm no {local}" for local,valor in (
+            ("fundo",c.fundo_livre),("topo",c.topo_livre)) if valor is not None)
+        ocupacao=(c.pinos_linha-1)*c.afast_transv+c.diametro
+        texto=larguras+f". Os fustes ocupam {num(ocupacao)} mm."
+        if c.pinos_linha>1 and c.fundo_livre is not None:
+            minimo,maximo=faixa_transversal(p.bf,c.fundo_livre,c.topo_livre,c.pinos_linha,c.diametro)
+            if maximo<minimo:
+                texto+=" Não há espaço para o grupo com o afastamento mínimo. Rever o arranjo e recalcular."
+            elif not minimo<=c.afast_transv<=maximo:
+                texto+=f" Rever a distância entre eixos. Faixa geométrica de {num(minimo)} a {num(maximo)} mm."
+        entradas.append(["Largura livre da nervura",texto+" Conferir também o espaço para a soldagem dos pinos."])
     for t in meta.get("resistências_por_trecho",[]):
         texto=[t["metodo"],f"mesa comprimida {t['mesa']}"]
         for chave,rotulo,un in [("lb","Lb","mm"),("cb","C1/Cb",""),("c2","C2",""),("zg","zg","mm"),
@@ -97,6 +129,12 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
                                 ("mrd","MRd","kN·m")]:
             if chave in t:
                 texto.append(f"{rotulo} = {num(t[chave])} {un}".rstrip())
+        if "ineg" in t:
+            if t["pinos"] >= t["exigidos"]:
+                texto.append(f"I fissurada = {num(t['ineg']/1e4)} cm⁴ referida ao aço do perfil (E = {num(E/1000)} GPa) "
+                             f"com Es = {num(t['es']/1000)} GPa para a armadura")
+            else:
+                texto.append("Interação insuficiente no apoio. A resistência mista é apenas teórica.")
         if t.get("referencia_contencao"):
             texto.append("Detalhe: "+t["referencia_contencao"])
         if "diagrama" in t:
@@ -128,9 +166,19 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
         entradas.append(["Origem dos diagramas ELS",meta["diagramas_ativos_els"]["referencia"]])
         entradas.append(["Flecha por diagramas ELS",
             f"{num(f['flecha_mm'])} mm em x = {num(f['abscissa_mm'])} mm. Integração de −M/(EI) por trecho, relativa à corda dos apoios."])
+    if criterio := meta.get("criterio_flecha"):
+        divisor=criterio.get("divisor")
+        limite=f"{num(criterio['limite_mm'],3)} mm"
+        descricao=(f"L / {num(divisor)} = {limite}, para L = {num(c.vao)} mm." if divisor
+                   else f"Valor fixo de {limite}.")
+        if criterio.get("revalidar"):
+            descricao+=" Limite importado de arquivo anterior. Falta confirmar o critério para o vão atual."
+        elif criterio.get("pendente"):
+            descricao+=f" Definido para o vão de {num(criterio['vao_confirmado_mm'])} mm. Falta confirmar o limite para o vão atual."
+        entradas.append(["Limite de flecha do projeto",descricao])
     flecha=meta.get("flecha_por_momentos")
     if flecha:
-        entradas.append(["Flecha de serviço",f"Viga biapoiada · flecha no meio do vão = {num(sum(flecha['parcelas_mm']))} mm · limite de projeto = {num(flecha['limite_mm'])} mm"])
+        entradas.append(["Flecha de serviço",f"Viga biapoiada · flecha no meio do vão = {num(sum(flecha['parcelas_mm']),3)} mm · limite de projeto = {num(flecha['limite_mm'],3)} mm"])
     if p.bf_inferior is not None:
         entradas.insert(2,["Perfil soldado",f"d = {num(p.d,1)} mm · tw = {num(p.tw)} mm · mesas b × t superior {num(p.bf,1)} × {num(p.tf)} mm e inferior {num(p.bi,1)} × {num(p.ti)} mm"])
         entradas.insert(3,["Centroide e módulos",f"yCG = {num(p.yc)} mm desde a base · Iy = {num(p.iy_chapas/1e4,1)} cm⁴ · Wx,inf = {num(p.inercia/p.yc/1000)} cm³ · Wx,sup = {num(p.inercia/(p.d-p.yc)/1000)} cm³"])
@@ -154,6 +202,10 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
     if meta.get("referencias_externas_registradas"):
         blocos.append(("tbl",(["Verificação externa","Documento, revisão ou item"],
             [[v["titulo"],v["referencia"]] for v in meta["referencias_externas_registradas"]],[.37,.63])))
+    if not costura_calculada(checks):
+        motivo=" A distribuição das estações é irregular." if meta.get("costura_externa") else ""
+        blocos.append(("p","Armadura de costura • O aplicativo não calculou a resistência das superfícies d-d neste caso."
+                       +motivo+" Verificar as superfícies aplicáveis e a ancoragem no detalhamento conforme L.1.3."))
     if meta.get("interacao_trechos"):
         linhas_interacao = [("Caso principal",t) for t in meta["interacao_trechos"]]
         if critico := meta.get("interacao_lote_critico"):
@@ -166,9 +218,12 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
                  [.22,.23,.17,.21,.17]))])
         if critico:
             total = len(meta["interacao_lote"])//2
-            blocos.append(("p",f"O lote inclui {total} regiões positivas. A tabela destaca o trecho crítico do lote. "
-                                 "O lote de regiões verifica flexão positiva e interação; as seções críticas são processadas à parte quando informadas. "
+            quantidade="uma região positiva" if total==1 else f"{total} regiões positivas"
+            blocos.append(("p",f"O lote inclui {quantidade}. A tabela destaca o trecho crítico para interação. "
+                                 f"O pico da combinação {critico['combinacao']} ocorre em x = {num(critico['pico_mm'])} mm. "
                                  "Os resultados por combinação e trecho constam no JSON."))
+    if meta.get("interacao_lote"):
+        blocos.append(("p",resumo_flexao_lote(meta)))
     if meta.get("secoes_criticas_lote"):
         blocos.append(("p",f"Foram verificadas {len(meta['secoes_criticas_lote'])} seções críticas do lote conforme L.4.3.1. "
                             "A condição governante consta na tabela de verificações."))
@@ -199,7 +254,7 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
             area_comp=ca*1000/fyd
             yp=(area_comp/p.bf if area_comp <= p.bf*p.tf else p.tf+(area_comp-p.bf*p.tf)/p.tw)
             q=pi*c.diametro**2/4
-            lp=1.10*sqrt(5.34*200000/c.fy)
+            lp=1.10*sqrt(5.34*E/c.fy)
             descricoes=[
                 ("Largura efetiva • L.2.2",f"Limite de largura = {num(c.base_largura/8)} mm por lado. Após os limites geométricos, b = {num(r['b'])} mm e tc = {num(r['tc'])} mm."),
                 ("Propriedades de cálculo",f"fyd = fy/1,10 = {num(fyd)} MPa. fcd = fck/1,40 = {num(fcd)} MPa. Coeficiente ηc = {num(coef,3)}."),
@@ -222,7 +277,7 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
             if meta.get("seções_críticas"):
                 descricoes.append(("Seções críticas • L.4.3.1",f"Ma,Rd do aço para FLA = {num(meta['Ma_Rd_FLA_kNm'])} kN·m. "
                                    +" / ".join(f"x = {num(x)} mm, MSd = {num(m)} kN·m" for x,m in meta["seções_críticas"])+"."))
-            if meta.get("costura"):
+            if meta.get("costura") and costura_calculada(checks):
                 arm=meta["costura"]
                 descricoes.append(("Costura • planos d-d",f"At/s por plano = {num(arm['At_mm2_m'])} mm²/m, fy = {num(arm['fy_MPa'])} MPa e massa específica = {num(arm['densidade_kg_m3'])} kg/m³. A demanda considera a assimetria da largura efetiva. A resistência considera as duas superfícies com a altura da capa e despreza o crédito da chapa."))
             if flecha:

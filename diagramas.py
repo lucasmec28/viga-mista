@@ -32,6 +32,9 @@ def ler_diagramas(conteudo, vao):
             raise ValueError(f"Valor ausente ou inválido na linha {leitor.line_num}.") from erro
         if not all(isfinite(v) for v in (a,b,ma,mb,i)) or not 0<=a<b<=vao or not .01<=i<=1e10 or max(abs(ma),abs(mb))>1e6:
             raise ValueError(f"Trecho ou inércia fora do domínio na linha {leitor.line_num}.")
+        # Um gradiente infinito propagaria NaN e o máximo poderia ficar no apoio (0 mm).
+        if not isfinite((mb-ma)/(b-a)):
+            raise ValueError(f"Confira o comprimento do trecho na linha {leitor.line_num}.")
         fases[fase].append((a,b,ma,mb,i))
     if not fases:
         raise ValueError("O CSV não contém trechos calculáveis.")

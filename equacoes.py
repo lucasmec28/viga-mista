@@ -1,7 +1,7 @@
 """Equações editáveis do Word. As expressões são internas ao relatório."""
 import ast
 from dataclasses import dataclass
-from math import ceil, sqrt, pi
+from math import ceil, sqrt, pi, inf
 from operator import add, sub, mul, truediv, pow
 
 from docx.oxml import OxmlElement
@@ -12,6 +12,42 @@ from calculo import E, GA, GC, GCS
 
 OPERACOES = {ast.Add: add, ast.Sub: sub, ast.Mult: mul, ast.Div: truediv, ast.Pow: pow}
 FUNCOES = {"min": min, "max": max, "sqrt": sqrt, "ceil": ceil}
+
+
+def utilizacao(linha):
+    _, solicitacao, resistencia, _, _ = linha
+    if resistencia <= 0:
+        return inf if solicitacao > resistencia else 0.0
+    return solicitacao / resistencia
+
+
+def criterios_elu_viga(checks):
+    """Conjunto único de esforços para a tela, o resumo e a última equação."""
+    return [item for item in checks if item[0] in ("Momento positivo", "Cortante vertical")
+            or item[0].startswith(("Momento negativo • apoio", "Momento positivo • "))]
+
+
+def criterio_governante_viga(checks):
+    return max(criterios_elu_viga(checks), key=utilizacao)
+
+
+def pico_flexao_lote(meta):
+    """O resultado de flexão é comum aos dois lados do pico."""
+    return meta.get("interacao_lote_flexao") or max(
+        meta.get("interacao_lote") or [], key=lambda t:t["msd_kNm"]/t["mrd_kNm"], default=None)
+
+
+def nome_criterio_elu(nome, meta):
+    if nome.startswith("Momento positivo • "):
+        pico=pico_flexao_lote(meta)
+        if pico and nome == "Momento positivo • "+pico["combinacao"]:
+            return f"{nome} (pico em x = {numero(pico['pico_mm'])} mm)"
+    return nome
+
+
+def costura_calculada(checks):
+    """A presença de entradas da armadura por si só não comprova o cálculo d-d."""
+    return any(linha[0] == "Costura • seção d-d • fluxo longitudinal" for linha in checks)
 
 
 def avaliar(no, valores):
@@ -309,7 +345,7 @@ def desenvolvimento(c,r,checks,meta):
         eq("I_cm","I_ef/10000","cm⁴")
         eq("k_I","I_ef/I_a")
         v["W_"+nome]=v["W_ef"]
-    if meta.get("costura"):
+    if meta.get("costura") and costura_calculada(checks):
         sec("Armadura de costura em duas superfícies d-d")
         arm=meta["costura"]
         v.update(A_t=arm["At_mm2_m"],f_ys=arm["fy_MPa"],ρ=arm["densidade_kg_m3"])
@@ -336,7 +372,7 @@ def desenvolvimento(c,r,checks,meta):
             v["M_i"]=m
             nota(f"Seção em x = {numero(x)} mm. Contagem a partir do ponto de momento nulo {'esquerdo' if lado=='E' else 'direito'}, até a seção crítica.")
             if m<=v["M_FLA"]:
-                nota("O momento da seção é inferior ou igual à resistência informada do aço para FLA. O critério de distribuição nessa seção resulta em zero pinos exigidos.")
+                nota("O momento da seção é inferior ou igual à resistência do aço para FLA. O critério de distribuição nessa seção resulta em zero pinos exigidos.")
             eq("n_p",f"ceil(n_{lado}*(M_i-M_FLA)/(M_Sd-M_FLA))" if m>v["M_FLA"] else "0","pinos")
             v["N_i"]=sum(c.nulo_esq+1e-7<pos<x-1e-7 if lado=="E" else x+1e-7<pos<c.fim_positivo-1e-7 for pos in r["posicoes"])
             eq("n_disp","g*N_i","pinos")
@@ -370,8 +406,15 @@ def desenvolvimento(c,r,checks,meta):
             eq("z_s","d/2+H-c_s","mm")
             eq("M_sec","(f_yd*(Z_x-t_w*e**2)+1000*T_s*z_s)/1000000","kN·m")
             eq("M_k","(f_y*(Z_x-t_w*e_k**2)+A_s*f_ys*z_s)/1000000","kN·m")
-            eq("I_neg","I_a+A_a*A_s*z_s**2/(A_a+A_s)","mm⁴")
             eq("n_req","ceil(T_s/Q_Rd)","pinos")
+            if t["pinos"] >= t["exigidos"]:
+                v["E_s"]=t["es"]
+                nota("Rigidez fissurada no apoio conforme L.1.2.2.1. A área equivalente da armadura é referida ao aço do perfil para uso no modelo e no cálculo das tensões de serviço.")
+                eq("A_eq","A_s*E_s/E","mm²")
+                eq("I_neg","I_a+A_a*A_eq*z_s**2/(A_a+A_eq)","mm⁴")
+                eq("I_neg_cm","I_neg/10000","cm⁴")
+            else:
+                nota("A quantidade de pinos é insuficiente neste apoio. Não utilizar a resistência mista teórica ou a rigidez da seção com armadura no projeto.")
             if t["metodo"] == DIST_MCR:
                 v["M_cr"]=t["mcr"]
                 eq("λ_dist","sqrt(M_k/M_cr)")
@@ -413,21 +456,26 @@ def desenvolvimento(c,r,checks,meta):
     # Cada condição ativa contém a expressão do critério e os dois lados calculados.
     sec("Verificações individuais")
     nota("Cada critério é apresentado com seu limite de aceitação e a comparação numérica do caso. Os esforços de construção, a resistência à flexão do aço na montagem e a flecha relativa são dados da análise do projeto quando essas opções são usadas.")
-    v.update(L_com=c.comprimento_comercial,s_t=c.afast_transv,s_fix=c.passo_fix_forma,c_req=c.cob_req)
+    v.update(L_com=c.comprimento_comercial,s_t=c.afast_transv,c_req=c.cob_req)
     for nome,s_req,d_disp,_,_ in checks:
         if nome=="Espaçamento longitudinal mínimo": v["s_calc_min"]=d_disp
         if nome=="Espaçamento longitudinal máximo": v["s_calc_max"]=s_req
+        if nome=="Fixações da fôrma contra arrancamento": v["s_fix"]=s_req
+        if nome=="Ocupação no fundo da nervura": v["b_fundo"]=d_disp
+        if nome=="Ocupação no topo da nervura": v["b_topo"]=d_disp
     max_passo="min(8*H,915)" if not c.paralelo else "8*H"
     min_larg="50+4*d_s*(g-1)" if c.paralelo and c.hf>=40 else "50"
     expressoes={
         "Momento positivo":("M_Sd","M_Rd"),"Cortante vertical":("V_Sd","V_Rd"),
-        "Grau mínimo de interação":("η_mín","η"),"Altura da nervura":("h_F","75"),
+        "Grau mínimo de interação":("η_req" if c.exige_completa else "η_mín","η"),"Altura da nervura":("h_F","75"),
         "Largura útil da nervura":(min_larg,"b_F"),"Diâmetro do fuste":("d_s","19"),
         "Capa acima da fôrma":("50","H-h_F"),"Projeção do pino acima da fôrma":("40","h_s-h_F"),
         "Cobrimento sobre a cabeça":("max(10,c_req)","H-h_s"),"Altura instalada mínima":("4*d_s","h_s"),
         "Altura instalada × comprimento comercial":("h_s","L_com"),"Espaçamento longitudinal mínimo":("4*d_s","s_calc_min"),
         "Espaçamento longitudinal máximo":("s_calc_max",max_passo),"Espaçamento transversal mínimo":("4*d_s","s_t"),
         "Ocupação transversal pelos fustes":("(g-1)*s_t+d_s","b_f"),"Diâmetro × espessura da mesa":("d_s","2.5*t_f"),
+        "Ocupação no fundo da nervura":("(g-1)*s_t+d_s","b_fundo"),
+        "Ocupação no topo da nervura":("(g-1)*s_t+d_s","b_topo"),
         "Fixações da fôrma contra arrancamento":("s_fix","450"),
         "Costura • seção d-d • fluxo longitudinal":("v_Sd","v_Rd"),"Costura mínima em cada plano d-d":("A_mín","A_t"),
         "Tração de serviço na mesa inferior":("σ","f_y"),"Flecha relativa informada":("δ_Robot","δ_lim"),
@@ -440,15 +488,26 @@ def desenvolvimento(c,r,checks,meta):
         vals=dict(v,S_d=s,R_d=d,n_p=s,n_disp=d,δ_Robot=s,δ_lim=d,V_obra=s,M_obra=s,M_aço=d)
         blocos.append(("criterio",(titulo,ref,ast.parse(a,mode="eval").body,ast.parse(b,mode="eval").body,vals,s,d,un)))
     sec("Utilização da viga em flexão e cisalhamento")
-    eq("U_M","100*M_Sd/M_Rd","%")
-    eq("U_V","100*V_Sd/V_Rd","%")
-    usos=["U_M","U_V"]
-    for i,(rot,sol,res,_,_) in enumerate(l for l in checks if l[0].startswith("Momento negativo •")):
-        v.update(M_apoio=sol,R_apoio=res)
-        nome="U_apoio"+str(i+1)
-        eq(nome,"100*M_apoio/R_apoio","%")
+    usos=[]
+    grupos={"lote":0,"apoio":0}
+    for rot,sol,res,_,_ in criterios_elu_viga(checks):
+        if rot == "Momento positivo":
+            nome,solic,resist="U_M","M_Sd","M_Rd"
+        elif rot == "Cortante vertical":
+            nome,solic,resist="U_V","V_Sd","V_Rd"
+        else:
+            grupo = "lote" if rot.startswith("Momento positivo • ") else "apoio"
+            grupos[grupo] += 1
+            tag = grupo+str(grupos[grupo])
+            nome,solic,resist="U_"+tag,"M_Sd_"+tag,"M_Rd_"+tag
+            nota(nome_criterio_elu(rot,meta))
+        # Os números vêm sempre da linha verificada, inclusive no lote com outro MRd.
+        v[solic],v[resist]=sol,res
+        eq(nome,f"100*{solic}/{resist}","%")
         usos.append(nome)
-    eq("U_viga","max("+",".join(usos)+")","%")
+    if usos:
+        nota("Critério governante após a cura • "+nome_criterio_elu(criterio_governante_viga(checks)[0],meta))
+        eq("U_viga","max("+",".join(usos)+")" if len(usos)>1 else usos[0],"%")
     return blocos
 
 
