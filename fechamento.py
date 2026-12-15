@@ -3,6 +3,7 @@ from math import isfinite, ceil
 import re
 
 from calculo import E
+from materiais import validar_fy_armadura
 from fases import ES_ARMADURA, secao_fissurada
 
 COMPLETA = "Fechamento • exigir interação completa"
@@ -91,7 +92,8 @@ def calcular_laco(qrd_max, n, area, fy, abaixo, altura, diametro, hf):
     QRd máximo por pino envolve os sentidos de cisalhamento. A área é a
     efetiva das pernas ancoradas, independente da bitola usada no encaixe.
     """
-    if (not all(isfinite(x) and x > 0 for x in (qrd_max,n,fy))
+    validar_fy_armadura(fy)
+    if (not all(isfinite(x) and x > 0 for x in (qrd_max,n))
         or any(x is not None and (not isfinite(x) or x <= 0) for x in (area,altura,diametro))
         or (abaixo is not None and (not isfinite(abaixo) or abaixo < 0))):
         raise ValueError("Dados de resistência ou posição do laço inválidos.")

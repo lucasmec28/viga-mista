@@ -92,3 +92,44 @@ def verificar_pino(marca, fu, tf):
             "considerando a recomendação HARD para solda através da fôrma. Ver boletim "
             "BT-10-50001, revisão 02, p. 3, e ABNT NBR 8800:2024, L.4.1 e A.5.1.")
     return pendencia, exigencia
+
+
+# Valores característicos nominais em MPa. O domínio automático não inclui
+# outras classes nem a resistência real de um corpo de prova.
+ARMADURAS = {250.: "CA-25", 500.: "CA-50", 600.: "CA-60"}
+
+
+def validar_fy_armadura(fy):
+    """ABNT NBR 8800, 4.6.3.3 e NBR 6118, 8.3.1. Verificação também fora da tela."""
+    if type(fy) not in (int, float) or fy not in ARMADURAS:
+        raise ValueError("O cálculo automático da armadura admite CA-25, CA-50 ou CA-60 "
+                         "(250, 500 ou 600 MPa). Confira a especificação e a unidade. "
+                         "Outra classe requer verificação própria do detalhe.")
+    return ARMADURAS[fy]
+
+
+def classe_armadura(form, rotulo, padrao, chave=None):
+    """Mantém o campo numérico do arquivo. Nunca substitui um aço importado."""
+    campo = chave or rotulo
+    opcoes = list(ARMADURAS)
+    nome = f"aco_importado/{form.revisao}/{campo}"
+    recebido = form.iniciais.get(campo)
+    if type(recebido) in (float,int) and 0 < recebido <= 2**53-1 and recebido not in ARMADURAS:
+        form.st.session_state[nome] = recebido
+    if nome in form.st.session_state:
+        opcoes.append(form.st.session_state[nome])
+
+    def descrever(fy):
+        if fy in ARMADURAS:
+            return f"{ARMADURAS[fy]} · {fy:.0f} MPa"
+        return f"{fy} MPa · revisar valor importado".replace(".", ",")
+
+    fy = form.selectbox(rotulo, opcoes, index=opcoes.index(padrao), key=campo,
+                        format_func=descrever,
+                        help="Escolha a classe especificada no projeto. Use a resistência característica "
+                             "nominal. Confira o certificado, o diâmetro e a ancoragem. "
+                             "Consulte a ABNT NBR 8800, 4.6.3.3, e a ABNT NBR 6118, 8.3.1.")
+    if fy not in ARMADURAS:
+        form.st.warning("O arquivo informa uma resistência fora das classes do app. "
+                        "Confira a classe no projeto antes de alterar o valor. A verificação fica pendente.")
+    return fy

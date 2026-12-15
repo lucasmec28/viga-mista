@@ -1,6 +1,14 @@
 # Viga mista LRO
 
-Verificador Streamlit em português para viga de piso I com mesas centradas na alma, prismática, biapoiada ou com momentos negativos nos apoios, de alma cheia compacta, com steel deck e pinos de cabeça soldados através da fôrma. ABNT NBR 8800:2024 com a Errata 1 de 25/02/2025. Versão 0.8.6.
+Verificador Streamlit em português para viga de piso I com mesas centradas na alma, prismática, biapoiada ou com momentos negativos nos apoios, de alma cheia compacta, com steel deck e pinos de cabeça soldados através da fôrma. ABNT NBR 8800:2024 com a Errata 1 de 25/02/2025. Versão 0.8.7.
+
+## Revisão 0.8.7
+
+**Ao reabrir um arquivo, confira as combinações do Robot, a classe das armaduras e o limite de flecha de cada vínculo.** As confirmações de outro número de versão, de versão ausente ou desconhecida precisam ser renovadas. Exporte cada alternativa em seu próprio arquivo.
+
+O app confere as leituras de momento nos trechos destravados sob a carga uniforme confirmada e compara o cortante de construção com as variações de momento entre contenções. Corrige a decisão nos limites de esbeltez e a precisão das coordenadas e das equações de pinos na memória. Os campos de armadura oferecem CA-25, CA-50 e CA-60. Na viga contínua, confira a largura usada em serviço. Em picos descentrados, verifique os trechos de transferência assinalados.
+
+Consulte os [critérios, exemplos e limites da versão](docs/REVISAO_087.md).
 
 ## Revisão 0.8.6
 

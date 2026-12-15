@@ -1,8 +1,10 @@
 """Resistência do perfil isolado e da seção fissurada. Comprimentos em mm, momentos em kN·m."""
 from math import ceil, isfinite, pi, sqrt
 
-from calculo import E, GA, ValorCalculado, racional, tensao_bloco_concreto, validar_fy_perfil
+from calculo import (E, GA, ValorCalculado, alma_compacta, esbeltez_ate, racional,
+                     tensao_bloco_concreto, validar_fy_perfil)
 from propriedades_gerdau import TORSOES
+from materiais import validar_fy_armadura
 
 G = 77_000.0
 ES_ARMADURA = 210_000.0  # MPa, NBR 6118, 8.3.5, na ausência de ensaio específico.
@@ -124,10 +126,14 @@ def limite_fla(p, nome, fy):
     return min(zx, 1.5*wmin)*fy/(GA*1e6)
 
 
+def _mesa_compacta(p, fy):
+    return esbeltez_ate(p.bf, 2*racional(p.tf), fy, .38)
+
+
 def limites_locais(p, nome, fy):
     """D.2.2, Tabela D.1 e D.2.8. Flexão pelo eixo forte de I/H duplamente simétrico."""
     teto = limite_fla(p, nome, fy)
-    if p.bf != p.bi or p.tf != p.ti or p.h_plana/p.tw > 5.70*sqrt(E/fy):
+    if p.bf != p.bi or p.tf != p.ti or not esbeltez_ate(p.h_plana, p.tw, fy, 5.70):
         return dict(teto_aco=teto, criterio_flm="Conferir FLM e FLA na análise externa da seção. "
                     "Teto automático restrito à plastificação e a 1,5 Wmín fy/γa1.")
     w = p.inercia/(p.d/2)
@@ -141,14 +147,17 @@ def limites_locais(p, nome, fy):
         kc = max(.35, min(.76, 4/sqrt(p.h_plana/p.tw)))  # Tabela 4, nota a
         lr = .95*sqrt(E*kc/(.70*fy))
         mcr = .90*E*kc*w/(lam**2*1e6)
-    def resistente(esbeltez, plastica, residual, mr, critico):
-        if esbeltez <= plastica:
-            return mpl/GA
-        if esbeltez <= residual:
-            return (mpl-(mpl-mr)*(esbeltez-plastica)/(residual-plastica))/GA
-        return critico/GA
-    flm = resistente(lam, lp, lr, .70*fy*w/1e6, mcr)
-    fla = resistente(p.h_plana/p.tw, 3.76*sqrt(E/fy), 5.70*sqrt(E/fy), fy*w/1e6, None)
+    def interpolar(esbeltez, plastica, residual, mr):
+        return (mpl-(mpl-mr)*(esbeltez-plastica)/(residual-plastica))/GA
+    if _mesa_compacta(p, fy):
+        flm = mpl/GA
+    elif lam <= lr:
+        flm = interpolar(lam, lp, lr, .70*fy*w/1e6)
+    else:
+        flm = mcr/GA
+    # O domínio até λr da alma já foi confirmado pelas cotas exatas acima.
+    fla = mpl/GA if alma_compacta(p, fy) else interpolar(
+        p.h_plana/p.tw, 3.76*sqrt(E/fy), 5.70*sqrt(E/fy), fy*w/1e6)
     def fmt(valor):
         return f"{valor:.3f}".replace(".", ",")
     criterio = (f"D.2.2 e Tabela D.1 • FLM com λ = {fmt(lam)}, λp = {fmt(lp)}, λr = {fmt(lr)}. "
@@ -174,7 +183,7 @@ def resistencia_aco(p, nome, fy, metodo, *, lb=None, cb=1.0, c2=0.0, zg=0.0, mcr
                              "Confira plastificação, 1,5 Wmín fy/γa1 e instabilidades (5.4.2 e Anexo D).")
         return dict(metodo=metodo, mrd=mrd, **limites)
     zx, iy, it, cw = propriedades(p, nome)
-    if p.bf/(2*p.tf) > .38*sqrt(E/fy) or p.h_plana/p.tw > 3.76*sqrt(E/fy):
+    if not _mesa_compacta(p, fy) or not alma_compacta(p, fy):
         raise ValueError("Mesa ou alma fora do domínio compacto do cálculo automático. Use o MRd de projeto incluindo FLM, FLA e FLT.")
     mpl = zx*fy/1e6
     limite = 1.5*(p.inercia/(p.d/2))*fy/1e6
@@ -299,14 +308,18 @@ def negativo_misto(c, r, nome, lado, area, fys, cobr_eixo, metodo, *, cdist=None
     p.validar()
     zx, _, _, _ = propriedades(p, nome)
     secao = secao_fissurada(c, area, cobr_eixo)
-    positivo(fys,"resistência característica das barras")
+    validar_fy_armadura(fys)
     fyd, fsd = c.fy/GA, fys/1.15
     ts = area*fsd
-    desloc = ts/(2*p.tw*fyd)
-    desloc_k = area*fys/(2*p.tw*c.fy)
-    hp = p.h_plana+2*desloc
-    if max(desloc,desloc_k) > p.h_plana/2 or hp/p.tw > 3.76*sqrt(E/c.fy) or p.bf/(2*p.tf) > .38*sqrt(E/c.fy):
+    # L.2.4.1. Em hp, o deslocamento da LNP depende da armadura de tração.
+    # Conservar as frações até verificar a posição da LNP e a compacidade.
+    h = racional(p.h_plana)
+    uk = racional(area)*racional(fys)/(2*racional(p.tw)*racional(c.fy))
+    u = uk*racional(GA)/racional(1.15)
+    if (max(u, uk) > h/2 or not esbeltez_ate(h+2*u, p.tw, c.fy, 3.76)
+            or not _mesa_compacta(p, c.fy)):
         raise ValueError("A seção negativa está fora do domínio implementado de L.2.4.1. Confira a compacidade e a posição da linha neutra na alma plana.")
+    desloc, desloc_k, hp = float(u), float(uk), float(h+2*u)
     braco = p.d/2+c.altura_laje-cobr_eixo
     msec = (fyd*(zx-p.tw*desloc**2)+ts*braco)/1e6
     mcar = (c.fy*(zx-p.tw*desloc_k**2)+area*fys*braco)/1e6

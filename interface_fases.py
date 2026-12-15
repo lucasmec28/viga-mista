@@ -2,9 +2,11 @@
 import streamlit as st
 
 from calculo import cortante_aco
-from equilibrio import conferir_cortante_obra
+from equilibrio import aviso_ordenada, conferir_cortante_obra, ordenada_l1
 from fases import (CENTRAL, CENTRO, CONTINUA, CRITICO, DIST_MCR, DIST_SIMPL, EXTERNO, GERAL,
                    METODOS, TOPO, TRACIONADA, UNIFORME, cdist_l1, limite_fla, limites_locais, negativo_misto, resistencia_aco)
+
+from materiais import classe_armadura
 
 BIAP = "Biapoiada"
 FIXA = "Engastada / tramo contínuo com momentos negativos"
@@ -134,7 +136,7 @@ def _falha_local(form,chave,p,nome,fy,msd,titulo):
     return (titulo+" • "+crit+" (MRd de projeto pendente)",msd,teto,"kN·m","5.4.2 e D.2.2")
 
 
-def concretagem(form,p,nome,fy,unid,conv):
+def concretagem(form,p,nome,fy,unid,conv, *, confirmar_binario=None):
     st.caption("Informe o esforço de cada sinal e sua condição de estabilidade no mesmo trecho e combinação. "
                "Registre outros trechos se o maior M e o maior Lb ocorrerem em locais diferentes. Zero explícito indica ausência desse sinal.")
     checks, detalhes, faltas = [], [], []
@@ -168,6 +170,7 @@ def concretagem(form,p,nome,fy,unid,conv):
     if v is None or p is None:
         faltas.append("Construção • informar o cortante do modelo de execução.")
     else:
+        saltos = []
         for trecho in detalhes:
             equilibrio = conferir_cortante_obra(trecho, v, conv)
             if equilibrio is None:
@@ -175,11 +178,36 @@ def concretagem(form,p,nome,fy,unid,conv):
             trecho["equilibrio_obra"] = equilibrio
             if equilibrio["bloqueia"]:
                 mensagem = trecho["titulo"]+" • "+equilibrio["mensagem"]
-                faltas.append(mensagem)
+                if "metades" in equilibrio:
+                    saltos.append((equilibrio,mensagem))
+                else:
+                    faltas.append(mensagem)
                 st.warning(mensagem)
+            elif "metades" in equilibrio:
+                st.caption(f"{trecho['titulo']} • sem binários no trecho, o máximo de |V| é de pelo menos "
+                           f"{_numero(equilibrio['v_min_kN'])} kN. Confira o pico no modelo.",
+                           help="Entre as extremidades e o centro do comprimento destravado (Lb), "
+                                "cada metade exige |V| máximo ≥ |ΔM| / (Lb/2). "
+                                "MCL é o momento no centro de Lb. Consulte Estática de vigas, "
+                                "dM/dx = V, e a NBR 8800, 5.4.2.4 a e 5.4.3.")
             else:
                 st.caption(f"{trecho['titulo']} • |V| máximo do diagrama simples entre contenções "
                            f"({equilibrio['formula']}) = {_numero(equilibrio['v_min_kN'])} kN.")
+        if saltos:
+            confirmado = confirmar_binario is not None and confirmar_binario(
+                "binario_obra", "Na concretagem, um momento externo aplicado explica cada salto indicado",
+                "Um binário concentrado produz um salto no diagrama de M. Uma força pontual isolada "
+                "altera V e não justifica esse salto. Demonstre o equilíbrio dos dois lados do binário "
+                "e a aplicabilidade de 5.4.2.4 a na referência de fechamento. Consulte Estática de vigas, "
+                "dM/dx = V, e a NBR 8800, 5.4.3.",
+                [form.valores.get("Identificação da viga ou combinação"),
+                 form.valores.get("Vão da viga entre eixos de apoio (mm)"), nome, fy, v, detalhes])
+            for eq, mensagem in saltos:
+                if confirmado:
+                    eq["binario_declarado"] = True
+                    eq["bloqueia"] = False
+                else:
+                    faltas.append(mensagem)
         try:
             checks.append(("Construção • cortante do aço",v,cortante_aco(p,fy),"kN","5.4.3"))
         except ValueError as erro:
@@ -326,7 +354,7 @@ def apoio(form,p,nome,fy,lado,unid,conv,faltas=None):
         return {"titulo":titulo,"msd":msd,"aco":linha}
     st.caption("Informe a armadura efetivamente ancorada e contínua, dentro da largura efetiva sobre o apoio segundo L.2.2.2. Use análise elástica sem redistribuição, ligação com continuidade e interação completa na região negativa. Confira a ancoragem a partir do último conector do trecho (L.4.3.2 e NBR 6118).")
     area = entrada(form,"Área de armadura efetiva e ancorada (mm²) • "+lado,chave+"/as",.01)
-    fys = form.number_input("fy da armadura longitudinal (MPa) • "+lado,min_value=1.,value=500.,key=chave+"/fys")
+    fys = classe_armadura(form,"fy da armadura longitudinal (MPa) • "+lado,500,chave+"/fys")
     cob = entrada(form,"Topo da laje ao eixo da armadura (mm) • "+lado,chave+"/c",.01)
     metodo = form.selectbox("Estabilidade com distorção • "+lado,[DIST_MCR,DIST_SIMPL],key=chave+"/dist")
     if metodo==DIST_SIMPL:
@@ -400,6 +428,11 @@ def orientar_apoios(form, apoios, vao, ze, xmax, zd, msd, unid, conv):
             continue
         dicas = []
         for campo, x in _pontos_trecho(lado, lb, vao):
+            parabola = ordenada_l1(campo, x, None, apoios, vao, ze, xmax, zd, msd, conv)
+            if parabola:
+                m = _momento_texto(parabola["m_esperado_kNm"], unid, conv)
+                dicas.append(f"{campo} = {m} em x = {_numero(x)} mm pela Tabela L.1")
+                continue
             valor, origem = _momento_conhecido(x, apoios, vao, ze, xmax, zd, msd)
             if valor is not None:
                 dicas.append(f"{campo} = {_momento_texto(valor, unid, conv)} ({origem})")
@@ -410,6 +443,9 @@ def orientar_apoios(form, apoios, vao, ze, xmax, zd, msd, unid, conv):
 
 def validar_ordenada(local, x, lido, apoios, vao, ze, xmax, zd, msd, unid, conv):
     """O mesmo diagrama e convenção de sinais valem nos apoios e entre contenções."""
+    leitura = ordenada_l1(local, x, lido, apoios, vao, ze, xmax, zd, msd, conv)
+    if leitura and leitura["bloqueia"]:
+        raise ValueError(aviso_ordenada(leitura,conv))
     esperado, origem = _momento_conhecido(x, apoios, vao, ze, xmax, zd, msd)
     tolerancia = .0005 * conv + 1e-9
     if esperado is not None:

@@ -21,11 +21,13 @@ from reportlab.platypus import SimpleDocTemplate, Paragraph, Table, TableStyle, 
 
 from arquivos import VERSAO
 from fechamento import situacao, tensoes_elasticas_positivas
-from formatacao import num, par, percentual, razao
-from calculo import E
+from formatacao import decimal_br, num, par, percentual, razao
+from calculo import E, racional
 from equacoes import (desenvolvimento, inserir_formula, inserir_criterio, utilizacao,
-                       criterio_governante_viga, costura_calculada, nome_criterio_elu, pico_flexao_lote)
+                       criterio_governante_viga, costura_calculada, nome_criterio_elu, pico_flexao_lote,
+                       secao_lote_governante)
 from medidas import faixa_transversal
+from materiais import ARMADURAS
 
 FONTE = Path(get_data_path()) / "fonts" / "ttf"
 for familia,arquivo in [("VigaSans","DejaVuSans.ttf"),("VigaBold","DejaVuSans-Bold.ttf")]:
@@ -36,10 +38,26 @@ VERDE="16634F"
 VERMELHO="9A3429"
 
 
+def resistencia_fla(valor):
+    """O teto no número de pinos pode mudar se Ma,Rd for arredondado antes da conta."""
+    fracao = racional(valor)
+    if fracao == racional(float(valor)):
+        return f"{decimal_br(valor)} kN·m"
+    return (f"({decimal_br(fracao.numerator,0)} / {decimal_br(fracao.denominator,0)}) kN·m "
+            f"≈ {num(valor,6)} kN·m")
+
+
 def resumo_diagrama(d):
     v_min, v_inf = par(d["v_min_kN"],d["v_informado_kN"],3)
-    momentos = (f"M0 = {num(d['m0_kNm'],3)} kN·m e |Me − Md| = {num(d['delta_apoios_kNm'],3)} kN·m"
-                if "m0_kNm" in d else f"MSd = {num(d['msd_kNm'],3)} kN·m")
+    if "metades" in d:
+        if d.get("binario_declarado"):
+            return (d["origem"]+". Binário intermediário declarado. A conferência por inclinações "
+                    "médias exige descontar o salto do diagrama. Ver a referência do equilíbrio no projeto.")
+        momentos = f"máx(|ΔM|) = {num(d['delta_m_max_kNm'],3)} kN·m nas metades de Lb (sem binário intermediário)"
+    elif "m0_kNm" in d:
+        momentos = f"M0 = {num(d['m0_kNm'],3)} kN·m e |Me − Md| = {num(d['delta_apoios_kNm'],3)} kN·m"
+    else:
+        momentos = f"MSd = {num(d['msd_kNm'],3)} kN·m"
     comprimento = "L" if "m0_kNm" in d else "Lb"
     return (f"{d['origem']}. Para {momentos} e {comprimento} = {num(d['comprimento_mm']/1000,6)} m, "
             f"o cortante mínimo do diagrama é {d['formula']} = {v_min} kN. |VSd| informado = {v_inf} kN. "
@@ -54,10 +72,10 @@ def resumo_flexao_lote(meta):
     lados=[t for t in meta["interacao_lote"] if (t["combinacao"],t["pico_mm"]) ==
            (pico["combinacao"],pico["pico_mm"])]
     trechos=" · ".join(
-        f"lado {t['lado']} de {num(t['inicio_mm'])} a {num(t['fim_mm'])} mm "
+        f"lado {t['lado']} de {decimal_br(t['inicio_mm'])} a {decimal_br(t['fim_mm'])} mm "
         f"com {t['n']} pinos e η = {percentual(t['eta'])}%" for t in lados)
     return (f"Maior utilização na flexão positiva do lote • {pico['combinacao']} "
-            f"com pico em x = {num(pico['pico_mm'])} mm. "
+            f"com pico em x = {decimal_br(pico['pico_mm'])} mm. "
             f"MSd = {msd} kN·m e MRd = {mrd} kN·m "
             f"({percentual(pico['msd_kNm']/pico['mrd_kNm'])}%). Trechos do pico • {trechos}.")
 
@@ -95,12 +113,12 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
             ("p",f"Maior utilização em flexão e cortante após a cura • {nome_criterio_elu(governante[0],meta)} · {sol} / {res} ≈ {razao(indice,4)} ({percentual(indice)}%). "
                  f"{len(checks)-len(falhas)} de {len(checks)} critérios atendidos. As verificações complementares constam ao final."),
             ("h","Seção e dados de projeto"),("img",figuras[0])]
-    entradas=[["Perfil e vão",f"{meta['perfil']}  ·  L = {num(c.vao,0)} mm"],
-              ["Aço do perfil",f"fy = {num(c.fy,0)} MPa  ·  A = {num(p.area/100)} cm²  ·  Ia = {num(p.inercia/1e4,1)} cm⁴"],
+    entradas=[["Perfil e vão",f"{meta['perfil']}  ·  L = {decimal_br(c.vao,0)} mm"],
+              ["Aço do perfil",f"fy = {decimal_br(c.fy,0)} MPa  ·  A = {num(p.area/100)} cm²  ·  Ia = {num(p.inercia/1e4,1)} cm⁴"],
               ["Laje e concreto",f"{meta['deck']}  ·  fck = {num(c.fck,0)} MPa  ·  Ec = {num(c.ec,0)} MPa"],
               ["Conexão",f"{meta['pino']}  ·  fu = {num(c.fu_pino,0)} MPa  ·  {r['ne']} + {r['nd']} pinos nos trechos  ·  η = {percentual(r['eta'],1)}%"],
               ["Total instalado",f"{len(r['posicoes'])} estações × {c.pinos_linha} pino(s) por estação = {r['n_total']} pinos instalados."],
-              ["Esforços de cálculo",f"MSd = {msd} kN·m em x = {num(c.x_max,0)} mm  ·  |VSd| = {vsd} kN"],
+              ["Esforços de cálculo",f"MSd = {decimal_br(c.msd)} kN·m em x = {decimal_br(c.x_max)} mm  ·  |VSd| = {decimal_br(c.vsd)} kN"],
               ["Construção","Escorada conforme L.1.1.2 g" if c.escorada else "Aço solicitado antes da cura"]]
     especificacao = meta.get("formulario",{}).get("perfil/especificacao","").strip()
     if especificacao:
@@ -118,12 +136,12 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
                     else "Pendente. Informar a referência da verificação externa.")
         entradas.append(["Momento negativo interno • ELU", registro])
     if c.nulo_dir is not None:
-        entradas.append(["Região de momento positivo",f"Zeros em x = {num(c.nulo_esq)} e {num(c.fim_positivo)} mm. Le = {num(c.le_positivo)} mm."])
+        entradas.append(["Região de momento positivo",f"Zeros em x = {decimal_br(c.nulo_esq)} e {decimal_br(c.fim_positivo)} mm. Le = {num(c.le_positivo)} mm."])
     if meta.get("Ma_Rd_FLA_kNm") is not None:
         origem=meta.get("origem_Ma_Rd_FLA")
         entradas.append(["Carga concentrada • L.4.3.1",
                          f"Resistência do aço à flambagem local da alma (FLA) "
-                         f"Ma,Rd = {num(meta['Ma_Rd_FLA_kNm'])} kN·m."
+                         f"Ma,Rd = {resistencia_fla(meta['Ma_Rd_FLA_kNm'])}."
                          + (f" {origem}" if origem else "")])
     if not c.paralelo:
         intervalo=r["passo_fix_forma"]
@@ -187,7 +205,9 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
                                 ("mrd_flm","Limite por FLM","kN·m"),
                                 ("teto_aco","Teto da seção de aço","kN·m"),("mrd","MRd","kN·m")]:
             if t.get(chave) is not None:
-                texto.append(f"{rotulo} = {num(t[chave])} {un}".rstrip())
+                valor = decimal_br(t[chave]) if chave in ("lb","m1","m2","mcl") else num(t[chave])
+                classe = f" ({ARMADURAS[t[chave]]})" if chave=="fys" and t[chave] in ARMADURAS else ""
+                texto.append(f"{rotulo} = {valor} {un}{classe}".rstrip())
         for origem in ("criterio_flm","origem_resistencia","origem_c2","origem_cdist"):
             if t.get(origem):
                 texto.append(t[origem])
@@ -203,7 +223,7 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
             texto.append(t["diagrama"])
         if obra := t.get("equilibrio_obra"):
             texto.append(resumo_diagrama(obra))
-            if obra["mensagem"]:
+            if obra["mensagem"] and not obra.get("binario_declarado"):
                 texto.append(obra["mensagem"])
         entradas.append([t["titulo"]," · ".join(texto)])
     for chave,valor in meta.get("formulario",{}).items():
@@ -216,6 +236,8 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
         entradas.append(["Origem da flecha • "+fase,v["referencia"]])
     b = meta.get("borda") or {}
     entradas.append(["Largura efetiva na flexão",f"Esquerda {num(r['b_esq'])} mm e direita {num(r['b_dir'])} mm. Total de {num(r['b'])} mm."])
+    if meta.get("criterio_largura_els"):
+        entradas.append(["Largura efetiva no ELS • L.2.2.2",meta["criterio_largura_els"]])
     for lado in b.get("lados",[]):
         texto = (f"Eixo até a borda livre = {num(lado['eixo_borda_mm'])} mm. "
                  f"Faixa tributária = {num(lado['faixa_mm'])} mm.")
@@ -236,7 +258,7 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
             f"Rp = {num(r['rp_max'])} e QRd máximo = {num(r['q_max'])} kN por pino. "+origem])
     if laco:
         texto = (f"{laco['pinos']} pino(s) por laço. TSd = 0,5 × {laco['pinos']} × {num(laco['QRd_max_kN'])} "
-                 f"≈ {num(laco['TSd_kN'])} kN. Para fy = {num(laco['fy_MPa'])} MPa, "
+                 f"≈ {num(laco['TSd_kN'])} kN. Para {ARMADURAS.get(laco['fy_MPa'],'aço')} com fy = {num(laco['fy_MPa'])} MPa, "
                  f"adotar ao menos {num(laco['area_sugerida_mm2'])} mm² efetivos para tração.")
         if laco["area_mm2"] is not None:
             texto += f" Área efetiva de {num(laco['area_mm2'])} mm² e TRd de {num(laco['TRd_kN'])} kN."
@@ -315,9 +337,23 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
         flecha_txt,limite_txt=par(sum(flecha["parcelas_mm"]),flecha["limite_mm"],3)
         entradas.append(["Flecha de serviço",f"Viga biapoiada · flecha no meio do vão = {flecha_txt} mm · limite de projeto = {limite_txt} mm"])
     if p.bf_inferior is not None:
-        entradas.insert(2,["Perfil soldado",f"d = {num(p.d,1)} mm · tw = {num(p.tw)} mm · mesas b × t superior {num(p.bf,1)} × {num(p.tf)} mm e inferior {num(p.bi,1)} × {num(p.ti)} mm"])
+        entradas.insert(2,["Perfil soldado",f"d = {decimal_br(p.d,1)} mm · tw = {decimal_br(p.tw)} mm · mesas b × t superior {decimal_br(p.bf,1)} × {decimal_br(p.tf)} mm e inferior {decimal_br(p.bi,1)} × {decimal_br(p.ti)} mm"])
         entradas.insert(3,["Centroide e módulos",f"yCG = {num(p.yc)} mm desde a base · Iy = {num(p.iy_chapas/1e4,1)} cm⁴ · Wx,inf = {num(p.inercia/p.yc/1000)} cm³ · Wx,sup = {num(p.inercia/(p.d-p.yc)/1000)} cm³"])
     blocos.append(("tbl",(["Entrada","Valor adotado"],entradas,[.28,.72])))
+    ordenadas = (equilibrio.get("diagrama") or {}).get("ordenadas") or []
+    if ordenadas:
+        blocos.append(("h","Momentos sob carga uniforme • Tabela L.1"))
+        blocos.append(("p","Posição a partir do apoio esquerdo. Momentos com sinal, em kN·m. "
+                            "Confira cada leitura na mesma combinação usada para os momentos dos apoios e o pico positivo."))
+        linhas = []
+        for d in ordenadas:
+            lido = d["m_lido_kNm"]
+            estado = "Pendente" if lido is None else "Divergente" if d["bloqueia"] else "Coerente"
+            valores = (par(lido,d["m_esperado_kNm"],4) if d["bloqueia"] else
+                       ("—" if lido is None else num(lido,4),num(d["m_esperado_kNm"],4)))
+            linhas.append([d["local"],num(d["x_mm"],3),*valores,num(d["tolerancia_kNm"],6),estado])
+        blocos.append(("tbl",(["Leitura","x (mm)","Informado","Esperado","Tolerância","Situação"],
+                               linhas,[.25,.15,.15,.15,.15,.15])))
     conversao = meta.get("conversao_cargas_area") or {}
     if conversao.get("linhas"):
         blocos.extend([("h","Conversão de cargas por área"),
@@ -344,8 +380,9 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
     elif (arm := meta.get("costura")) and (t := arm.get("governante")):
         fluxo,capacidade=par(t["vSd_kN_m"],arm["vRd_kN_m"])
         texto = (f"Costura d-d • maior fluxo entre {len(arm['trechos'])} trechos positivos, "
-                 f"em {t['combinacao']}, lado {t['lado']} do pico em x = {num(t['pico_mm'])} mm. "
-                 f"Intervalo de {num(t['inicio_mm'])} a {num(t['fim_mm'])} mm com {t['n']} pinos. "
+                 f"em {t['combinacao']}, lado {t['lado']} do pico em x = {decimal_br(t['pico_mm'])} mm. "
+                 f"Intervalo de {decimal_br(t['inicio_mm'])} a {decimal_br(t['fim_mm'])} mm com {t['n']} pinos. "
+                 f"Armadura {ARMADURAS.get(arm['fy_MPa'],'de costura')} com fy = {num(arm['fy_MPa'])} MPa. "
                  f"vSd = {fluxo} kN/m e vRd = {capacidade} kN/m. "
                  "A tabela por trecho consta no JSON. Demais planos, ancoragens e regiões negativas requerem verificação própria.")
         if arm["q_demanda_kN"] > r["q"]+1e-9:
@@ -357,7 +394,7 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
             linhas_interacao.append((critico["combinacao"],critico))
         blocos.extend([("h","Interação mínima por trecho"),
             ("tbl",(["Combinação / lado","Intervalo (mm)","Studs: disp. / mín.","η disp. / mín. (%)","Estado"],
-                [[f"{comb} / {t['lado']}",f"{num(t['inicio_mm'])} a {num(t['fim_mm'])}",
+                [[f"{comb} / {t['lado']}",f"{decimal_br(t['inicio_mm'])} a {decimal_br(t['fim_mm'])}",
                   f"{t['n']} / {t['minimo_pinos']}"," / ".join(par(t['eta']*100,t['minimo']*100)),
                   "Atende" if t["atende"] else "Não atende"] for comb,t in linhas_interacao],
                  [.22,.23,.17,.21,.17]))])
@@ -365,13 +402,28 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
             total = len(meta["interacao_lote"])//2
             quantidade="uma região positiva" if total==1 else f"{total} regiões positivas"
             blocos.append(("p",f"O lote inclui {quantidade}. A tabela destaca o trecho crítico para interação. "
-                                 f"O pico da combinação {critico['combinacao']} ocorre em x = {num(critico['pico_mm'])} mm. "
+                                 f"O pico da combinação {critico['combinacao']} ocorre em x = {decimal_br(critico['pico_mm'])} mm. "
                                  "Os resultados por combinação e trecho constam no JSON."))
     if meta.get("interacao_lote"):
         blocos.append(("p",resumo_flexao_lote(meta)))
-    if meta.get("secoes_criticas_lote"):
-        blocos.append(("p",f"Foram verificadas {len(meta['secoes_criticas_lote'])} seções críticas do lote conforme L.4.3.1. "
-                            "A condição governante consta na tabela de verificações."))
+    if locais := meta.get("secoes_criticas_lote"):
+        condicao = secao_lote_governante(locais)
+        blocos.append(("p",f"Seções críticas verificadas no lote conforme L.4.3.1 • {len(locais)}. "
+                            f"Maior utilização em {condicao['combinacao']}, pico em {decimal_br(condicao['pico_mm'])} mm "
+                            f"e seção em {decimal_br(condicao['secao_mm'])} mm com MSd = {decimal_br(condicao['msd_kNm'])} kN·m. "
+                            f"Pinos exigidos e disponíveis na seção • {condicao['requeridos']} / {condicao['disponiveis']}."))
+    if trechos := meta.get("trechos_criticos"):
+        blocos.append(("p","A contagem até cada seção crítica parte do zero do mesmo lado da seção em relação ao pico, "
+                           "sem atravessá-lo. Os pinos nos limites do intervalo ficam fora da contagem."))
+        cruzamentos = [t for t in trechos if t["cruza_pico"]]
+        if cruzamentos:
+            blocos.append(("p",f"Seções em que o zero mais próximo fica além do pico • {len(cruzamentos)}. "
+                               "Conferir o sentido da transferência longitudinal e o trecho de contagem no projeto. "
+                               "Os valores da tabela usam o zero adotado. O JSON contém todos os trechos."))
+            blocos.append(("tbl",(["Combinação","Pico (mm)","Seção (mm)","Zero adotado (mm)","Outro zero (mm)","Pinos exig. / disp."],
+                      [[t["combinacao"],decimal_br(t["pico_mm"]),decimal_br(t["secao_mm"]),
+                        decimal_br(t["zero_adotado_mm"]),decimal_br(t["zero_oposto_mm"]),
+                        f"{t['requeridos']} / {t['disponiveis']}"] for t in cruzamentos[:5]],[.23,.14,.14,.18,.15,.16])))
     if meta.get("tensoes_els_apoios"):
         linhas = [[t["lado"],num(t["pre"]),num(t["pos"]),num(t["inferior"]),num(t["superior"]),
                   num(t["armadura"]) if t["armadura"] is not None else "—"] for t in meta["tensoes_els_apoios"]]
@@ -380,7 +432,7 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
             ("tbl",(["Apoio","M pré","M pós","Mesa inf.","Mesa sup.","Armadura"],linhas,[.17,.14,.14,.17,.17,.21]))])
     if detalhada:
         blocos.extend([("h","Distribuição dos conectores"),("img",figuras[1]),
-            ("p",f"Primeira estação a {num(r['posicoes'][0])} mm do apoio esquerdo. {r['n_total']} pinos instalados. "
+            ("p",f"Primeira estação a {decimal_br(r['posicoes'][0])} mm do apoio esquerdo. {r['n_total']} pinos instalados. "
                  f"Para interação completa são necessários {r['n_integral']} por trecho. Os pinos coincidentes com M máximo ficam fora da contagem de ambos os trechos."),
             ("h","Desenvolvimento do cálculo")])
         if len(figuras)>2:
@@ -425,8 +477,8 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
                     descricoes.append(("Tensão de serviço • combinação rara",
                         "Estimativa na mesa inferior · σ = 10⁶ (Mpré/Wa + Mcurto/Wef,curto + Mlongo/Wef,longo)."))
             if meta.get("seções_críticas"):
-                descricoes.append(("Seções críticas • L.4.3.1",f"Ma,Rd do aço para FLA = {num(meta['Ma_Rd_FLA_kNm'])} kN·m. "
-                                   +" / ".join(f"x = {num(x)} mm, MSd = {num(m)} kN·m" for x,m in meta["seções_críticas"])+"."))
+                descricoes.append(("Seções críticas • L.4.3.1",f"Ma,Rd do aço para FLA = {resistencia_fla(meta['Ma_Rd_FLA_kNm'])}. "
+                                   +" / ".join(f"x = {decimal_br(x)} mm, MSd = {decimal_br(m)} kN·m" for x,m in meta["seções_críticas"])+"."))
             if meta.get("costura") and costura_calculada(checks):
                 arm=meta["costura"]
                 descricoes.append(("Costura • planos d-d",f"At/s por plano = {num(arm['At_mm2_m'])} mm²/m, fy = {num(arm['fy_MPa'])} MPa e massa específica = {num(arm['densidade_kg_m3'])} kg/m³. A demanda considera a assimetria da largura efetiva. A resistência considera as duas superfícies com a altura da capa e despreza o crédito da chapa."))
@@ -435,9 +487,12 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
             for titulo,txt in descricoes:
                 blocos.extend([("sub",titulo),("p",txt)])
     blocos.append(("h","Verificações executadas"))
-    selecao=checks if detalhada else [l for l in checks if l in falhas or grupo(l)!="Conectores e geometria" or l==max((x for x in checks if grupo(x)==grupo(l)),key=utilizacao)]
+    conector=max((l for l in checks if grupo(l)=="Conectores e geometria"),key=utilizacao,default=None)
+    selecao=checks if detalhada else [l for l in checks if l in falhas or grupo(l)!="Conectores e geometria"
+                                     or l==conector or l[0].startswith("Seção crítica •")]
     if not detalhada:
-        blocos.append(("p","A tabela inclui todos os critérios reprovados e o critério de conectores e geometria de maior utilização. As demais verificações constam nas memórias detalhada e completa."))
+        blocos.append(("p","A tabela inclui todas as reprovações, o critério de conectores e geometria de maior utilização "
+                           "e a seção crítica governante do lote, quando houver. As demais verificações constam nas memórias detalhada e completa."))
     linhas=[]
     for l in selecao:
         nome,s,d,u,ref=l

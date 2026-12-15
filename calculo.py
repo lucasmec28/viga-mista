@@ -6,6 +6,7 @@ from functools import lru_cache
 from math import ceil, floor, isfinite, pi, sqrt
 
 from interacao import contar, por_lado
+from materiais import validar_fy_armadura
 
 E = 200_000.0
 GA, GC, GCS = 1.10, 1.40, 1.25  # ELU normal
@@ -70,7 +71,10 @@ class Perfil:
     @classmethod
     def soldado(cls, d, bi, bs, ti, ts, tw):
         area, _, ix = propriedades_chapas(d, bi, bs, ti, ts, tw)
-        return cls(d, bs, tw, ts, d-ti-ts, area, ix, bi, ti)
+        # A altura livre do soldado nasce das três cotas. No laminado, h
+        # continua sendo o valor tabelado, já descontados os raios.
+        h = ValorCalculado(racional(d)-racional(ti)-racional(ts))
+        return cls(d, bs, tw, ts, h, area, ix, bi, ti)
 
     @property
     def iy_chapas(self):
@@ -291,6 +295,16 @@ def geometria_nervura(c, passo_minimo=None):
     return desvio, folgas
 
 
+def esbeltez_ate(h, t, fy, coeficiente, k=1):
+    """Compara h/t ≤ coeficiente √(k E/fy) sem arredondar razões ou raízes."""
+    return racional(h)**2*racional(fy) <= (racional(t)*racional(coeficiente))**2*racional(k)*racional(E)
+
+
+def alma_compacta(p, fy):
+    """Limite inclusivo de L.1.1.2 c e da Tabela D.1 para alma simétrica."""
+    return esbeltez_ate(p.h_plana, p.tw, fy, 3.76)
+
+
 def verifica(c):
     validar_fy_perfil(c.fy)
     p = c.perfil
@@ -325,8 +339,7 @@ def verifica(c):
     b = b_esq + b_dir
     if tc <= 0 or b <= 0:
         raise ValueError("Informe uma capa de concreto e uma largura colaborante positivas.")
-    esbeltez = p.h_plana/p.tw
-    if esbeltez > 3.76*sqrt(E/c.fy):
+    if not alma_compacta(p, c.fy):
         raise ValueError("Alma fora do domínio plástico de L.2.3.1.1. Verifique pelo método elástico aplicável.")
     if c.paralelo and c.bf_nervura/c.hf < 1.5 and c.pinos_linha != 1:
         raise ValueError("L.4.2.1.2 não fornece Rg para esse grupo em nervura paralela estreita.")
@@ -492,7 +505,8 @@ def envoltoria_costura(c, r, at_metro, fys, densidade, lote=()):
         raise ValueError("Costura numérica exige malha uniforme até os apoios. Verifique externamente o fluxo local e as superfícies aplicáveis.")
     if c.paralelo or min(c.largura_esq,c.largura_dir) <= 0:
         raise ValueError("A verificação d-d implementada exige viga interna com nervuras transversais.")
-    if not 2000 <= densidade <= 2800 or at_metro < 0 or fys <= 0:
+    validar_fy_armadura(fys)
+    if not 2000 <= densidade <= 2800 or at_metro < 0:
         raise ValueError("Confira a massa específica do concreto e os dados da armadura.")
     tc = r["tc"]
     eta_dens = 0.3+0.7*min(densidade,2400)/2400
@@ -551,11 +565,23 @@ def flecha_por_momentos(vao, inercias, momentos):
     return parcelas
 
 
+def ramo_cortante(p, fy):
+    """NBR 8800, 5.4.3.1.1. A igualdade em λr pertence ao ramo intermediário."""
+    validar_fy_perfil(fy)
+    if esbeltez_ate(p.h_plana, p.tw, fy, 1.10, 5.34):
+        return "plástico"
+    if esbeltez_ate(p.h_plana, p.tw, fy, 1.37, 5.34):
+        return "intermediário"
+    return "elástico"
+
+
 def cortante_aco(p, fy):
     """Alma sem enrijecedores intermediários, kv=5,34. NBR 8800, 5.4.3."""
-    validar_fy_perfil(fy)
-    esbeltez = p.h_plana/p.tw
-    lp = 1.10*sqrt(5.34*E/fy)
-    lr = 1.37*sqrt(5.34*E/fy)
-    fator = 1 if esbeltez <= lp else (lp/esbeltez if esbeltez <= lr else 1.24*(lp/esbeltez)**2)
+    ramo = ramo_cortante(p, fy)
+    if ramo == "plástico":
+        fator = 1
+    else:
+        esbeltez = float(racional(p.h_plana)/racional(p.tw))
+        razao = 1.10*sqrt(5.34*E/fy)/esbeltez
+        fator = razao if ramo == "intermediário" else 1.24*razao**2
     return fator*.60*p.d*p.tw*fy/GA/1000

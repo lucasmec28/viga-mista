@@ -162,3 +162,23 @@ def criticas_lote(caso, regioes, conteudo, mra):
     if not vistas:
         raise ValueError("Nenhuma seção crítica do lote foi informada.")
     return res
+
+
+def trecho_critico(combinacao, e, pico, d, x, req, disp):
+    """O zero do ramo analisado não leva a contagem de pinos além do pico."""
+    usado, oposto = (e, d) if x < pico else (d, e)
+    return dict(combinacao=combinacao, pico_mm=pico, secao_mm=x,
+                zero_adotado_mm=usado, zero_oposto_mm=oposto,
+                cruza_pico=abs(x-oposto)+TOL < abs(x-usado),
+                requeridos=req, disponiveis=disp)
+
+
+def trechos_lote(regioes, locais):
+    limites = {(comb,p):(e,d) for comb,e,p,d,_ in regioes}
+    trechos = []
+    for local in locais:
+        comb, pico = local['combinacao'], local['pico_mm']
+        e,d = limites[comb, pico]
+        trechos.append(trecho_critico(comb, e, pico, d, local['secao_mm'],
+                                      local['requeridos'], local['disponiveis']))
+    return trechos

@@ -1,4 +1,5 @@
 """Números nas verificações da tela, no JSON e nas memórias."""
+from decimal import Decimal
 from math import inf
 
 
@@ -6,6 +7,13 @@ def num(v, casas=2):
     if v == inf:
         return "∞"
     return f"{v:,.{casas}f}".translate(str.maketrans(",.", ".,"))
+
+
+def decimal_br(v, casas=2):
+    """Preserva as casas significativas da entrada, inclusive posições junto a pinos."""
+    valor = Decimal(str(v))
+    casas = max(casas, -valor.normalize().as_tuple().exponent)
+    return num(valor, casas)
 
 
 def par(a, b, casas=2):

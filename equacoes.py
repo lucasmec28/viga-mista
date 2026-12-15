@@ -1,6 +1,7 @@
 """Equações editáveis do Word. As expressões são internas ao relatório."""
 import ast
 from dataclasses import dataclass
+from fractions import Fraction
 from math import ceil, sqrt, pi, inf
 from operator import add, sub, mul, truediv, pow
 
@@ -8,17 +9,22 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Pt, RGBColor
 
-from calculo import E, GA, GC, GCS, envoltoria_costura, quantidade_secao
+from calculo import ramo_cortante
+from calculo import E, GA, GC, GCS, envoltoria_costura, racional, secao_critica
+from formatacao import decimal_br
 
 OPERACOES = {ast.Add: add, ast.Sub: sub, ast.Mult: mul, ast.Div: truediv, ast.Pow: pow}
 FUNCOES = {"min": min, "max": max, "sqrt": sqrt, "ceil": ceil, "abs": abs}
 
 
-def utilizacao(linha):
-    _, solicitacao, resistencia, _, _ = linha
+def _indice(solicitacao, resistencia):
     if resistencia <= 0:
         return inf if solicitacao > resistencia else 0.0
     return solicitacao / resistencia
+
+
+def utilizacao(linha):
+    return _indice(linha[1], linha[2])
 
 
 def criterios_elu_viga(checks):
@@ -37,11 +43,20 @@ def pico_flexao_lote(meta):
         meta.get("interacao_lote") or [], key=lambda t:t["msd_kNm"]/t["mrd_kNm"], default=None)
 
 
+def secao_lote_governante(secoes):
+    """Mesmo critério para o resumo, a tabela e o desenvolvimento de L.4.3.1."""
+    return max(secoes, key=lambda t: _indice(t["requeridos"], t["disponiveis"]), default=None)
+
+
+def coordenada(x):
+    return decimal_br(x, 0).replace(".", "")
+
+
 def nome_criterio_elu(nome, meta):
     if nome.startswith("Momento positivo • "):
         pico=pico_flexao_lote(meta)
         if pico and nome == "Momento positivo • "+pico["combinacao"]:
-            return f"{nome} (pico em x = {numero(pico['pico_mm'])} mm)"
+            return f"{nome} (pico em x = {coordenada(pico['pico_mm'])} mm)"
     return nome
 
 
@@ -108,6 +123,12 @@ def partes(no, valores=None, digitos=7):
         if valores is None:
             return [simbolo(no.id)]
         valor=valores[no.id]
+        if isinstance(valor, Fraction):
+            # L.4.3.1. Preservar cada operando até aplicar o teto inteiro.
+            if racional(float(valor)) == valor:
+                return [texto(decimal_br(float(valor), 0).replace(".", ""))]
+            return [elemento("f",elemento("num",texto(valor.numerator)),
+                             elemento("den",texto(valor.denominator)))]
         mostrado=numero(valor,digitos)
         return [texto("("+mostrado+")" if valor<0 else mostrado)]
     if isinstance(no,ast.Constant):
@@ -180,9 +201,10 @@ def desenvolvimento(c,r,checks,meta):
            R_g=r["rg"],R_p=r["rp"],c_p=1. if c.escorada else .85,k_v=5.34)
     def sec(t): blocos.append(("sub",t))
     def nota(t): blocos.append(("p",t))
-    def eq(nome,expr,unidade="", *, resultado_exato=None):
+    def eq(nome,expr,unidade="", *, resultado_exato=None, dados=None):
         arv=ast.parse(expr,mode="eval").body
-        usados={a.id:v[a.id] for a in ast.walk(arv) if isinstance(a,ast.Name) and a.id in v}
+        origem = v if dados is None else dados
+        usados={a.id:origem[a.id] for a in ast.walk(arv) if isinstance(a,ast.Name) and a.id in origem}
         resultado=avaliar(arv,usados) if resultado_exato is None else resultado_exato
         blocos.append(("eq",Formula(nome,arv,usados,resultado,unidade)))
         v[nome]=resultado
@@ -290,7 +312,7 @@ def desenvolvimento(c,r,checks,meta):
     if c.estacoes_reais:
         nota("As estações seguem as posições de projeto informadas. Os intervalos são medidos entre estações consecutivas.")
     else:
-        nota(f"Estações em xᵢ = x₁ + i · s, com i iniciando em zero e xᵢ < L. Primeiro centro em {numero(c.primeira)} mm, passo de {numero(c.passo)} mm e seção de momento máximo em {numero(c.x_max)} mm.")
+        nota(f"Estações em xᵢ = x₁ + i · s, com i iniciando em zero e xᵢ < L. Primeiro centro em {coordenada(c.primeira)} mm, passo de {coordenada(c.passo)} mm e seção de momento máximo em {coordenada(c.x_max)} mm.")
     v["N_E"]=r["ne"]//c.pinos_linha
     v["N_D"]=r["nd"]//c.pinos_linha
     v["N_fora"]=len(r["posicoes"])-v["N_E"]-v["N_D"]
@@ -355,10 +377,11 @@ def desenvolvimento(c,r,checks,meta):
     eq("A_w","d*t_w","mm²")
     eq("λ_p","1.10*sqrt(k_v*E/f_y)")
     eq("λ_r","1.37*sqrt(k_v*E/f_y)")
-    if v["λ"]<=v["λ_p"]:
+    ramo = ramo_cortante(p, c.fy)
+    if ramo == "plástico":
         nota("A esbeltez satisfaz λ ≤ λp. Aplica-se o ramo plástico.")
         eq("C_v","1")
-    elif v["λ"]<=v["λ_r"]:
+    elif ramo == "intermediário":
         nota("A esbeltez satisfaz λp < λ ≤ λr. Aplica-se o ramo intermediário.")
         eq("C_v","λ_p/λ")
     else:
@@ -412,7 +435,7 @@ def desenvolvimento(c,r,checks,meta):
             _,registro=envoltoria_costura(c,r,v["A_t"],v["f_ys"],v["ρ"],meta.get("interacao_lote") or [])
             trecho=registro["governante"]
         nota(f"Trecho de maior fluxo • {trecho['combinacao']}, lado {trecho['lado']} do pico em "
-             f"x = {numero(trecho['pico_mm'])} mm. O índice dd identifica os dados dessa região positiva. "
+             f"x = {coordenada(trecho['pico_mm'])} mm. O índice dd identifica os dados dessa região positiva. "
              "As larguras efetivas e os pinos entre o pico e o zero adjacente são os da mesma combinação.")
         v.setdefault("Q_max",r.get("q_max", r["q"]))
         v.update(b_ddE=trecho["b_esq_mm"], b_ddD=trecho["b_dir_mm"],
@@ -434,20 +457,38 @@ def desenvolvimento(c,r,checks,meta):
             eq("A_req","max(A_mín,(v_Sd-v_c)*1000*1.15/(2*f_ys))","mm²/m")
         else:
             nota("O fluxo ultrapassa o limite de resistência do concreto neste modelo. Rever a seção.")
-    if meta.get("seções_críticas"):
-        sec("Conectores em seções críticas intermediárias")
-        v["M_FLA"]=meta["Ma_Rd_FLA_kNm"]
-        for x,m in meta["seções_críticas"]:
-            lado="E" if x<c.x_max else "D"
-            v["M_i"]=m
-            nota(f"Seção em x = {numero(x)} mm. Contagem a partir do ponto de momento nulo {'esquerdo' if lado=='E' else 'direito'}, até a seção crítica.")
-            if m<=v["M_FLA"]:
-                nota("O momento da seção é inferior ou igual à resistência do aço para FLA. O critério de distribuição nessa seção resulta em zero pinos exigidos.")
-            exato = quantidade_secao(v[f"n_{lado}"], m, c.msd, v["M_FLA"])
-            eq("n_p",f"ceil(n_{lado}*(M_i-M_FLA)/(M_Sd-M_FLA))" if m>v["M_FLA"] else "0","pinos",
-               resultado_exato=exato)
-            v["N_i"]=sum(c.nulo_esq+1e-7<pos<x-1e-7 if lado=="E" else x+1e-7<pos<c.fim_positivo-1e-7 for pos in r["posicoes"])
-            eq("n_disp","g*N_i","pinos")
+    local = secao_lote_governante(meta.get("secoes_criticas_lote") or [])
+    if meta.get("seções_críticas") or local:
+        sec("Conectores em seções críticas intermediárias • L.4.3.1")
+        nota("Mi é o momento na seção crítica e MSd é o pico da mesma região positiva. "
+             "O cálculo conserva os valores exatos e arredonda a quantidade para cima somente ao final. "
+             "A contagem parte do zero do mesmo lado da seção em relação ao pico.")
+        ma = meta["Ma_Rd_FLA_kNm"]
+
+        def distribuicao(combinacao, x, m, pico, maximo, zero, n, disponiveis):
+            lado = "E" if x < pico else "D"
+            nota(f"{combinacao} • Seção em x = {coordenada(x)} mm, pico em {coordenada(pico)} mm "
+                 f"e zero em {coordenada(zero)} mm. O trecho entre o zero e o pico tem {n} pinos.")
+            dados = {"M_i":racional(m), "M_FLA":racional(ma), "M_Sd":racional(maximo), f"n_{lado}":n}
+            if dados["M_i"] <= dados["M_FLA"]:
+                nota(f"Mi = {decimal_br(m)} kN·m é inferior ou igual à resistência do aço para FLA. "
+                     "O critério de distribuição nessa seção resulta em zero pinos exigidos.")
+                eq("n_p","0","pinos")
+            else:
+                eq("n_p",f"ceil(n_{lado}*(M_i-M_FLA)/(M_Sd-M_FLA))","pinos",dados=dados)
+            eq("n_disp","g*N_i","pinos",dados={"g":c.pinos_linha,"N_i":disponiveis//c.pinos_linha})
+
+        for x,m in meta.get("seções_críticas") or []:
+            _,disponiveis = secao_critica(c,r,x,m,ma)
+            zero,n = (c.nulo_esq,r["ne"]) if x < c.x_max else (c.fim_positivo,r["nd"])
+            distribuicao("Caso principal",x,m,c.x_max,c.msd,zero,n,disponiveis)
+        if local:
+            lado = "esquerdo" if local["secao_mm"] < local["pico_mm"] else "direito"
+            trecho = next(t for t in meta["interacao_lote"] if t["lado"] == lado
+                          and t["combinacao"] == local["combinacao"] and t["pico_mm"] == local["pico_mm"])
+            zero = trecho["inicio_mm"] if lado == "esquerdo" else trecho["fim_mm"]
+            distribuicao("Lote • "+local["combinacao"],local["secao_mm"],local["msd_kNm"],
+                         local["pico_mm"],trecho["msd_kNm"],zero,trecho["n"],local["disponiveis"])
     if meta.get("momentos_ELS_kNm"):
         v["M_pré"],v["M_curta"],v["M_longa"]=meta["momentos_ELS_kNm"]
         if r["eta"]>=1-1e-9:
@@ -485,10 +526,20 @@ def desenvolvimento(c,r,checks,meta):
         nota(t["metodo"]+". Mesa comprimida "+t["mesa"]+".")
         if obra := t.get("equilibrio_obra"):
             nota(obra["origem"]+". Conferência do cortante para o carregamento declarado entre contenções.")
-            v.update(L_b=obra["comprimento_mm"],M_obra=obra["msd_kNm"])
+            v["L_b"]=obra["comprimento_mm"]
             eq("L_b_m","L_b/1000","m")
-            v["k_obra"]=obra["fator"]
-            eq("V_diag_obra","k_obra*M_obra/L_b_m","kN")
+            if obra.get("binario_declarado"):
+                nota("Há salto de momento declarado. Conferir o equilíbrio de cada trecho na verificação externa.")
+            elif "metades" in obra:
+                nota("Sem binário intermediário, o máximo de |V| deve pelo menos igualar a maior "
+                     "inclinação média em módulo nas duas metades de Lb.")
+                v.update(M_1=t["m1"],M_CL=t["mcl"],M_2=t["m2"])
+                eq("ΔM_1","abs(M_CL-M_1)","kN·m")
+                eq("ΔM_2","abs(M_2-M_CL)","kN·m")
+                eq("V_diag_obra","2*max(ΔM_1,ΔM_2)/L_b_m","kN")
+            else:
+                v.update(k_obra=obra["fator"],M_obra=obra["msd_kNm"])
+                eq("V_diag_obra","k_obra*M_obra/L_b_m","kN")
         if t["metodo"] == EXTERNO:
             nota("MRd informado pelo projeto para o perfil e a condição de estabilidade deste trecho.")
             continue
@@ -605,7 +656,7 @@ def desenvolvimento(c,r,checks,meta):
         "Construção • cortante do aço":("V_obra","V_Rd"),"Construção • momento positivo":("M_obra","M_aço"),
         "Construção • momento negativo":("M_obra","M_aço")}
     for titulo,s,d,un,ref in checks:
-        a,b=("n_p","n_disp") if titulo.startswith("Conectores até x") else expressoes.get(titulo,("S_d","R_d"))
+        a,b=("n_p","n_disp") if titulo.startswith(("Conectores até x","Seção crítica •")) else expressoes.get(titulo,("S_d","R_d"))
         # Apenas os resultados desta linha são usados para as grandezas específicas da seção/fase.
         vals=dict(v,S_d=s,R_d=d,n_p=s,n_disp=d,δ_Robot=s,δ_lim=d,V_obra=s,M_obra=s,M_aço=d)
         blocos.append(("criterio",(titulo,ref,ast.parse(a,mode="eval").body,ast.parse(b,mode="eval").body,vals,s,d,un)))

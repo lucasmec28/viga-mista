@@ -3,10 +3,10 @@ import csv
 
 import streamlit as st
 
+from arquivos import LIMITE_MM
 from diagramas import LIMITE, integrar_diagramas, ler_diagramas
 from rastreio import assinatura_diagramas, confirmacao_valida
 
-LIMITE_MM = "Limite aplicável à flecha verificada (mm)"
 PROPORCIONAL = "L / divisor"
 FIXO = "Limite fixo em mm"
 AJUDA_LIMITE = (
@@ -68,16 +68,24 @@ def _numero_aceitavel(valor, minimo):
     return type(valor) in (int, float) and minimo <= valor <= 1e18
 
 
-def _limites_salvos(form, vao, origem):
+def _limites_salvos(form, vao, modelo):
     """Só o critério inativo usa os valores auxiliares gravados no JSON.
 
-    Os valores ativos vêm do formulário. A memória por revisão sobrevive à
-    remoção do widget pelo Streamlit e não vaza para outro caso importado.
+    A memória é separada por revisão e vínculo. O JSON se refere somente
+    ao vínculo importado e só inicializa os dados na primeira leitura.
     """
-    chave = f"limites_flecha/{form.revisao}"
+    chave = f"limites_flecha/{modelo}"
     if chave in st.session_state:
-        return st.session_state[chave]
-    salvo = origem.get("criterio_flecha")
+        memoria = st.session_state[chave]
+        # Uma edição do limite pode chegar junto com a troca de vínculo.
+        if "flecha/criterio" in form.iniciais:
+            atual = memoria["atual"] = form.iniciais["flecha/criterio"]
+            campo = LIMITE_MM if atual == FIXO else "flecha/divisor"
+            if campo in form.iniciais:
+                memoria[atual] = form.iniciais[campo]
+        return memoria
+    leitura = st.session_state.get("conferir_json")
+    salvo = st.session_state.get("origem_caso", {}).get("criterio_flecha") if leitura else {}
     salvo = salvo if isinstance(salvo, dict) else {}
     atual = form.iniciais.get("flecha/criterio", PROPORCIONAL)
     alternativo = salvo.get("alternativo")
@@ -95,23 +103,26 @@ def _limites_salvos(form, vao, origem):
     if atual == FIXO or FIXO in memoria:
         referencia = salvo.get("vao_confirmado_mm")
         memoria["vao"] = referencia if _numero_aceitavel(referencia, 1) else vao
-        memoria["revalidar"] = salvo.get("revalidar") is True or not _numero_aceitavel(referencia, 1)
+        memoria["revalidar"] = (leitura not in (None, "integral") or salvo.get("revalidar") is True
+                                 or not _numero_aceitavel(referencia, 1))
     st.session_state[chave] = memoria
     return memoria
 
 
 def limite_flecha(form, vao, numero):
-    origem = st.session_state.setdefault("origem_caso", {})
-    memoria = _limites_salvos(form, vao, origem)
+    modelo = f"{form.revisao}/{form.vinculo}"
+    memoria = _limites_salvos(form, vao, modelo)
+    st.caption("Cada vínculo mantém seu próprio limite de flecha nesta sessão. "
+               "O JSON salva apenas o vínculo em uso.")
     tipo = form.radio("Critério do limite de flecha", [PROPORCIONAL, FIXO],
                       key="flecha/criterio", horizontal=True, help=AJUDA_LIMITE,
                       inicial=memoria["atual"])
-    chave = f"limite_anterior/{form.revisao}"
+    chave = f"limite_anterior/{modelo}"
     anterior = st.session_state.get(chave)
     if tipo != memoria["atual"]:
         # Uma edição pode chegar no mesmo evento em que o usuário troca o modo.
         campo = LIMITE_MM if tipo == PROPORCIONAL else "flecha/divisor"
-        recebido = st.session_state.get(f"vm/{form.revisao}/{campo}")
+        recebido = st.session_state.get(form._chave(campo))
         if _numero_aceitavel(recebido, .01 if tipo == PROPORCIONAL else 1):
             memoria[memoria["atual"]] = recebido
     memoria["atual"] = tipo
@@ -129,7 +140,7 @@ def limite_flecha(form, vao, numero):
         with direita:
             # O valor calculado nunca é lido do widget nem do JSON.
             st.number_input(LIMITE_MM, value=limite, format="%.3f", disabled=True,
-                            key=f"limite_calculado/{form.revisao}/{vao}/{divisor}", help=AJUDA_LIMITE)
+                            key=f"limite_calculado/{modelo}/{vao}/{divisor}", help=AJUDA_LIMITE)
         st.caption(f"L/{numero(divisor).removesuffix(',00')} corresponde a {numero(limite, 3)} mm "
                    f"para o vão de {numero(vao).removesuffix(',00')} mm.")
     else:
@@ -148,7 +159,7 @@ def limite_flecha(form, vao, numero):
         legado = memoria.get("revalidar", False)
         if legado or referencia != vao:
             if st.button("Confirmar limite fixo para este vão",
-                         key=f"limite_fixo/{form.revisao}/{vao}/{limite}", help=AJUDA_LIMITE):
+                         key=f"limite_fixo/{modelo}/{vao}/{limite}", help=AJUDA_LIMITE):
                 referencia = vao
                 memoria["revalidar"] = False
             else:
@@ -171,7 +182,6 @@ def limite_flecha(form, vao, numero):
         criterio["alternativo"] = {"tipo": FIXO, "limite_mm": memoria[FIXO],
                                    "vao_confirmado_mm": memoria["vao"],
                                    "revalidar": memoria.get("revalidar", False)}
-    origem["criterio_flecha"] = criterio
     if limite > 15:
         st.caption("Com alvenaria solidarizada sobre ou sob a viga, adote o menor limite "
                    "entre o do projeto e 15 mm (NBR 8800:2024, Tabela B.1, nota e). "
@@ -344,6 +354,8 @@ def confirmar_diagramas(base, atual, campos, vao, faltas):
                             "Confira o diagrama e informe a origem novamente.")
                 origem = st.text_input(
                     "Origem dos diagramas: modelo/revisão e combinação",
+                    value=atual["referencia"][:240] if atual.get("estado") == "pendente"
+                          and isinstance(atual.get("referencia"), str) else "",
                     key=f"{base}/{sig}/origem", max_chars=240,
                     help="Identifique o modelo, a revisão e a combinação ELS dos incrementos. "
                          "Ver ABNT NBR 8800:2024, B.2.4, B.3.3 e L.1.2.").strip()

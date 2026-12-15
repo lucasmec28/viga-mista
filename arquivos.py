@@ -6,12 +6,31 @@ from ajudas import ajuda_campo
 from fechamento import ESTUDO, MODO
 from catalogos import BITOLAS, DECKS, MODOS_BF, PINOS
 
-VERSAO = "0.8.6"
+VERSAO = "0.8.7"
 FORMATO = "lro.viga-mista/1"
 LIMITE = 8_000_000
 VINCULO = "Vínculos da viga na fase final"
 VAO = "Vão da viga entre eixos de apoio (mm)"
 FLECHA = "Conferir flecha relativa obtida no Robot"
+LIMITE_MM = "Limite aplicável à flecha verificada (mm)"
+CAMPOS_LIMITE = ("flecha/criterio", "flecha/divisor", LIMITE_MM)
+
+
+def modo_importacao(versao):
+    """Só a versão atual pode restaurar as confirmações pelas assinaturas."""
+    if versao == VERSAO:
+        return "integral"
+    if versao in ("0.1.0", "0.2.0", "0.3.0", "0.4.0", "0.4.1", "0.5.0", "0.6.0", "0.7.0"):
+        return "legado"
+    if versao in ("0.8.0", "0.8.1"):
+        return "migrar_08"
+    if versao in ("0.8.2", "0.8.3"):
+        return "migrar_084"
+    if versao == "0.8.4":
+        return "migrar_085"
+    # Inclui versão ausente ou desconhecida. Exigir o formulário completo
+    # evita aplicar transformações históricas que apagariam entradas válidas.
+    return "revalidar"
 
 
 def _linha_unica(texto):
@@ -23,6 +42,7 @@ def _do_vinculo(campo):
     # O escoramento, o aço, a laje e as cargas por área são comuns aos dois modelos.
     return (campo.startswith(("final/", "els/apoio/", "msd", "mcrit", "flecha/residual", "flecha_q_", "flecha_p_",
                               "Seção ", "Pré-cura no perfil", "Pós-cura de curta", "Pós-cura de longa"))
+            or campo in CAMPOS_LIMITE
             or campo in {FLECHA, "flecha/parcela", "método_flecha",
                          "Cortante máximo de cálculo em módulo (kN)", "Momento máximo no meio do vão",
                          "Distância do apoio esquerdo a M máximo (mm)",
@@ -91,7 +111,9 @@ def ler_caso(conteudo):
             campos.setdefault("posição_pino","Informar eₘₕ medido")
         if campos.get("Conferir flecha relativa obtida no Robot"):
             campos.setdefault("método_flecha","Informar flecha relativa do Robot")
-    if dados.get("versão") not in ("0.8.5", VERSAO) and "Vínculos da viga na fase final" not in campos:
+    modo = modo_importacao(dados.get("versão"))
+    antigo = modo in ("legado", "migrar_08", "migrar_084", "migrar_085")
+    if antigo and VINCULO not in campos:
         campos["Vínculos da viga na fase final"] = "Biapoiada"
         avisos.append("Este caso anterior usa vínculos biapoiados. Para uma principal engastada, selecione o vínculo e informe o diagrama do tramo.")
         if campos.get("Conferir esforços da fase de concretagem com resistências do perfil isolado"):
@@ -107,10 +129,10 @@ def ler_caso(conteudo):
                     campos[pref+"/mrd/"+unidade] = campos.pop(res)
             if "Construção • máximo |VSd| (kN)" in campos:
                 campos["obra/vsd"] = campos.pop("Construção • máximo |VSd| (kN)")
-    if dados.get("versão") not in ("0.8.5", VERSAO) and MODO not in campos:
+    if antigo and MODO not in campos:
         campos[MODO]=ESTUDO
         avisos.append("Caso anterior aberto em Estudo para manter as hipóteses de interação. Selecione Fechamento para exigir interação completa e registrar as verificações complementares.")
-    if dados.get("versão") not in ("0.8.5", VERSAO):
+    if antigo:
         campos.setdefault("perfil/especificacao","")
         if campos.get("Conferir flecha relativa obtida no Robot"):
             campos.setdefault("flecha/parcela","Total")
@@ -125,7 +147,7 @@ def ler_caso(conteudo):
             campos["borda/diam_laco"] = campos["borda/aba_laco"] = None
             texto = f" A cota vertical anterior era {anterior} mm." if anterior is not None else ""
             avisos.append("Laço de borda • informe o diâmetro da barra e a distância do topo do stud até a face superior da barra."+texto)
-    if dados.get("versão") not in ("0.8.2", "0.8.3", "0.8.4", "0.8.5", VERSAO):
+    if modo in ("legado", "migrar_08"):
         if campos.get("Nervuras em relação à viga") == "Paralelas":
             campos.setdefault("solda/calcular",False)
         if campos.get("Conferir flecha relativa obtida no Robot") and "Limite aplicável à flecha verificada (mm)" in campos:
@@ -283,7 +305,7 @@ class Formulario:
 
     def _chave(self, campo, vinculo=None):
         chave = f"vm/{self.revisao}/{campo}"
-        if campo in (FLECHA, "flecha/parcela", "método_flecha", "final/ref_mra", "final/sem_secoes_criticas",
+        if campo in (*CAMPOS_LIMITE, FLECHA, "flecha/parcela", "método_flecha", "final/ref_mra", "final/sem_secoes_criticas",
                      "fechamento/els_zeros") or campo.startswith("final/mra/"):
             chave += "/"+(vinculo or self.vinculo or "")
         return chave
