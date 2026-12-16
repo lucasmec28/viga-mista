@@ -24,6 +24,12 @@ def racional(valor):
     """Usa o decimal informado ou o resultado exato antes da conversão para a tela."""
     return valor.fracao if isinstance(valor, ValorCalculado) else Fraction(str(valor))
 
+def posicao_no_lb(vao, lado, lb, divisor=1):
+    """Abscissa medida desde a esquerda, sem arredondar antes de subtrair."""
+    distancia = racional(lb)/divisor
+    return float(distancia if lado == "esquerdo" else racional(vao)-distancia)
+
+
 
 @dataclass(frozen=True)
 class Perfil:

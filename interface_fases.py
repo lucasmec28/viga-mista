@@ -1,7 +1,7 @@
 """Entradas locais por trecho e por fase. O Robot fornece os esforços da análise global."""
 import streamlit as st
 
-from calculo import cortante_aco
+from calculo import cortante_aco, posicao_no_lb
 from cortantes import MINIMO_OBRA, corte_obra
 from formatacao import par
 from equilibrio import aviso_ordenada, conferir_cortante_obra, cb_do_trecho, limite_cb_parcial, extremo_oposto, ordenada_l1
@@ -567,9 +567,7 @@ def _momento_texto(m, unid, conv):
 
 def _pontos_trecho(lado, lb, vao):
     # Coordenadas sempre referidas ao apoio esquerdo, inclusive no trecho direito.
-    if lado == "esquerdo":
-        return (("M2", lb), ("MCL", lb/2))
-    return (("M2", vao-lb), ("MCL", vao-lb/2))
+    return (("M2", posicao_no_lb(vao,lado,lb)), ("MCL", posicao_no_lb(vao,lado,lb,2)))
 
 
 def _momento_conhecido(x, apoios, vao, ze, xmax, zd, msd):

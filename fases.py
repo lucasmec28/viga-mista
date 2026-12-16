@@ -2,7 +2,7 @@
 from itertools import product
 from math import inf, isfinite, isqrt, nextafter, pi, sqrt
 
-from calculo import (E, GA, ValorCalculado, alma_compacta, esbeltez_ate, racional,
+from calculo import (E, GA, posicao_no_lb, ValorCalculado, alma_compacta, esbeltez_ate, racional,
                      tensao_bloco_concreto, validar_fy_perfil)
 from propriedades_gerdau import TORSOES
 from materiais import validar_fy_armadura
@@ -321,7 +321,7 @@ def cb_uniforme_l1(vao, lado, lb, cb, mp, me, md):
     """
     if lado not in ("esquerdo", "direito") or not 0 < lb <= vao:
         raise ValueError("Cb • confira o apoio e o comprimento destravado dentro do vão.")
-    inicio, fim = (0.,lb) if lado == "esquerdo" else (vao-lb,vao)
+    inicio, fim = (0.,lb) if lado == "esquerdo" else (posicao_no_lb(vao,lado,lb),vao)
     k = (sqrt(mp+me)+sqrt(mp+md))**2
     def modulo(x):
         u = x/vao

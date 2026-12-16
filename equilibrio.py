@@ -13,7 +13,7 @@ Engineering Statics, 8.5, https://engineeringstatics.org/VM_relations.html
 from itertools import combinations
 from math import isfinite, sqrt, ulp
 
-from calculo import estacoes_automaticas, racional
+from calculo import estacoes_automaticas, racional, posicao_no_lb
 from cortantes import secante_diagrama
 from interacao import aviso_zero_interno
 from fases import (CENTRAL, CENTRO, DIST_SIMPL, TOPO, TRACIONADA, UNIFORME,
@@ -52,7 +52,7 @@ def extremo_oposto(lado, dados, apoios, vao, ze, xmax, zd, msd, vsd, conv):
             or not 0 < lb <= vao or not 0 <= ze < xmax < zd <= vao):
         return None
     esq = lado == "esquerdo"
-    x = lb if esq else vao-lb
+    x = posicao_no_lb(vao,lado,lb)
     if not (x > zd if esq else x < ze):
         return None
     outro = "direito" if esq else "esquerdo"
@@ -64,7 +64,7 @@ def extremo_oposto(lado, dados, apoios, vao, ze, xmax, zd, msd, vsd, conv):
         return x, -leitura["m_esperado_kNm"], "carga uniforme da Tabela L.1"
     ext = vao-zd if esq else ze
     if vsd and m is not None and abs(vsd*ext/1000-m) <= 1e-10:
-        return x, m*(1-(vao-lb)/ext), "secante igual ao máximo de |VSd|, sem salto de momento"
+        return x, m*(1-posicao_no_lb(vao,"direito",lb)/ext), "secante igual ao máximo de |VSd|, sem salto de momento"
     return x, dados.get("m_extremo"), "leitura do modelo"
 
 
@@ -96,7 +96,7 @@ def cb_do_trecho(lado, dados, apoios, vao, ze, xmax, zd, msd, *, vsd=None, leitu
     if (None in (me,md,ze,xmax,zd,msd,lb) or not 0 < lb <= vao
             or not 0 <= ze < xmax < zd <= vao or msd <= 0):
         return None
-    a,b = (0.,lb) if lado=="esquerdo" else (vao-lb,vao)
+    a,b = (0.,lb) if lado=="esquerdo" else (posicao_no_lb(vao,lado,lb),vao)
     extras = _leituras(vao,apoios,ze,zd,msd,leituras,internos)
     pares = [(x,m) for _,x,m in extras]
     # A mesma combinação vale para os dois apoios. Um MCL lançado na
@@ -202,7 +202,7 @@ def limite_cb_parcial(lado, dados, apoios, vao, ze, xmax, zd, msd, leituras=(), 
     if (None in (me,md,ze,xmax,zd,msd,lb) or not 0 < lb <= vao
             or not 0 <= ze < xmax < zd <= vao or msd <= 0):
         return None
-    a = 0. if lado == "esquerdo" else vao-lb
+    a = 0. if lado == "esquerdo" else posicao_no_lb(vao,lado,lb)
     pares = [(x,m) for _,x,m in _leituras(vao,apoios,ze,zd,msd,leituras,internos)]
     pontos = [(xmax,msd)] + [(x,abs(m)) for x,m in pares]
     # A hipótese do formulário é que os máximos negativos ocorram nos
@@ -297,17 +297,16 @@ def aviso_ordenada(d, conv):
 def _leituras(vao, apoios, ze, zd, msd, criticas, internos):
     """Um único conjunto de ordenadas assinadas para o equilíbrio e o Cb."""
     leituras = []
-    for lado, x, sentido in (("esquerdo", 0., 1), ("direito", vao, -1)):
+    for lado in ("esquerdo", "direito"):
         apoio = apoios.get(lado, {})
         aco = apoio.get("aco") or {}
         if aco.get("metodo") in (CENTRO,TOPO) and aco.get("m_extremo") is not None:
-            extremo = float(racional(x)+sentido*racional(aco["lb"]))
+            extremo = posicao_no_lb(vao,lado,aco["lb"])
             leituras.append((f"Apoio {lado} • extremo de Lb",extremo,-aco["m_extremo"]))
         if aco.get("mcl") is not None and aco.get("lb") is not None:
-            comp = sentido * racional(aco["lb"])
             # Na análise da mesa livre os extremos podem ter sido reordenados.
-            leituras.append((f"Apoio {lado} • M2", float(racional(x)+comp), aco.get("m_outro", aco.get("m2"))))
-            leituras.append((f"Apoio {lado} • MCL", float(racional(x)+comp/2), aco["mcl"]))
+            leituras.append((f"Apoio {lado} • M2", posicao_no_lb(vao,lado,aco["lb"]), aco.get("m_outro", aco.get("m2"))))
+            leituras.append((f"Apoio {lado} • MCL", posicao_no_lb(vao,lado,aco["lb"],2), aco["mcl"]))
     for trecho in internos:
         a, b = trecho["inicio_mm"], trecho["fim_mm"]
         leituras.extend((("Contenção inicial", a, trecho["momento_inicio_kNm"]),
@@ -398,7 +397,7 @@ def _aumentos_no_lb(caso, apoios, internos, pontos, erro_m):
         d = apoios.get(lado, {}).get("aco") or {}
         if d.get("metodo") == TRACIONADA and d.get("lb"):
             lb = d["lb"]
-            intervalos.add((0.,lb) if lado == "esquerdo" else (caso.vao-lb,caso.vao))
+            intervalos.add((0.,lb) if lado == "esquerdo" else (posicao_no_lb(caso.vao,lado,lb),caso.vao))
     intervalos.update((d["inicio_mm"], d["fim_mm"]) for d in internos
                       if d.get("metodo") == TRACIONADA)
     return [d for a,b in sorted(intervalos)
@@ -431,12 +430,12 @@ def _uniforme_l1(caso, apoios, conv, leituras):
     me, md = (apoios.get(lado, {}).get("msd") for lado in ("esquerdo", "direito"))
     estacoes = caso.estacoes_reais or estacoes_automaticas(caso.vao, caso.primeira, caso.passo)
     secoes = [x for _,x,_ in leituras]
-    for lado, origem, sentido in (("esquerdo", 0., 1), ("direito", caso.vao, -1)):
+    for lado in ("esquerdo", "direito"):
         # A primeira contenção limita a região ainda a verificar, mesmo se
         # o método de estabilidade escolhido não pedir leitura de MCL.
         lb = (apoios.get(lado,{}).get("aco") or {}).get("lb")
         if lb is not None:
-            secoes.append(origem+sentido*lb)
+            secoes.append(posicao_no_lb(caso.vao,lado,lb))
     m0 = cdist_l1(caso.vao, caso.nulo_esq, caso.x_max, caso.fim_positivo, caso.msd,
                   me, md, estacoes=estacoes, secoes=secoes, conv=conv)["m0_kNm"]
     # Para A = Mpos + Me e B = Mpos + Md, 4 M0 + |Me − Md| equivale a
