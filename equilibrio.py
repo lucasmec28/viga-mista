@@ -17,7 +17,7 @@ from calculo import estacoes_automaticas, racional, posicao_no_lb
 from cortantes import secante_diagrama
 from interacao import aviso_zero_interno
 from fases import (CENTRAL, CENTRO, DIST_SIMPL, TOPO, TRACIONADA, UNIFORME,
-                   PosicaoL1Incompativel, cb_uniforme_l1, cdist_l1)
+                   PosicaoL1Incompativel, cb_uniforme_l1, momento_uniforme_l1)
 
 
 def _uniforme_confirmada(apoios):
@@ -257,7 +257,7 @@ def ordenada_l1(local, x, lido, apoios, vao, ze, xmax, zd, msd, conv):
         return None
     me, md = (apoios.get(lado, {}).get("msd") for lado in ("esquerdo", "direito"))
     try:
-        k = 4*cdist_l1(vao, ze, xmax, zd, msd, me, md, conv=conv)["m0_kNm"]
+        k = 4*float(momento_uniforme_l1(vao, ze, xmax, zd, msd, me, md, conv=conv))
     except ValueError:
         # A própria verificação de Cdist impede o fechamento nesse caso.
         return None
@@ -436,8 +436,8 @@ def _uniforme_l1(caso, apoios, conv, leituras):
         lb = (apoios.get(lado,{}).get("aco") or {}).get("lb")
         if lb is not None:
             secoes.append(posicao_no_lb(caso.vao,lado,lb))
-    m0 = cdist_l1(caso.vao, caso.nulo_esq, caso.x_max, caso.fim_positivo, caso.msd,
-                  me, md, estacoes=estacoes, secoes=secoes, conv=conv)["m0_kNm"]
+    m0 = float(momento_uniforme_l1(caso.vao, caso.nulo_esq, caso.x_max, caso.fim_positivo,
+                                   caso.msd, me, md, estacoes=estacoes, secoes=secoes, conv=conv))
     # Para A = Mpos + Me e B = Mpos + Md, 4 M0 + |Me − Md| equivale a
     # 2(max(A,B) + √A √B), crescente nos três momentos. Tomam-se seus
     # limites inferiores (três casas na unidade de entrada) e L + 0,005 mm.

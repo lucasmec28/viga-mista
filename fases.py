@@ -374,7 +374,7 @@ def _validar_posicoes_l1(vao, lidas, momentos, estacoes, secoes, conv):
         raise PosicaoL1Incompativel(indicacao+conferir)
 
 
-def cdist_l1(vao, ze, pico, zd, mpos, me, md, *, estacoes=(), secoes=(), conv=1.):
+def momento_uniforme_l1(vao, ze, pico, zd, mpos, me, md, *, estacoes=(), secoes=(), conv=1.):
     """Carga uniforme em todo o tramo e extremos não positivos. Momentos em módulo.
 
     Com u = x/L, M(u) = Mpos - 4 M0 (u - upico)². Os valores nos extremos
@@ -385,8 +385,14 @@ def cdist_l1(vao, ze, pico, zd, mpos, me, md, *, estacoes=(), secoes=(), conv=1.
     if min(me,md) < 0 or max(me,md) <= 0 or mpos <= 0 or not 0 <= ze < pico < zd <= vao:
         raise ValueError("Tabela L.1 • confira os momentos nos apoios e a região de momento positivo.")
     _validar_posicoes_l1(vao, (ze,pico,zd), (mpos,me,md), estacoes, secoes, conv)
-    mp, esq, direita = map(racional, (mpos, me, md))
-    m0 = _momento_biapoiado_l1(mp, esq, direita)
+    return _momento_biapoiado_l1(*map(racional, (mpos, me, md)))
+
+
+def cdist_l1(vao, ze, pico, zd, mpos, me, md, *, estacoes=(), secoes=(), conv=1.):
+    """A faixa da tabela restringe Cdist, sem alterar a estática do tramo."""
+    m0 = momento_uniforme_l1(vao, ze, pico, zd, mpos, me, md,
+                            estacoes=estacoes, secoes=secoes, conv=conv)
+    esq, direita = map(racional, (me, md))
     psi = max(esq,direita)/m0
     razao = min(esq,direita)/max(esq,direita)
     if not _PSI_L1[0]-1e-9 <= psi <= _PSI_L1[-1]+1e-9:
