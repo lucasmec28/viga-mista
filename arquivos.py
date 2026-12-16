@@ -8,7 +8,7 @@ from catalogos import BITOLAS, DECKS, MODOS_BF, PINOS
 from interacao import ler_regioes, normalizar_lote, leituras_lote
 from rastreio import META_IMPORTACAO, assinatura
 
-VERSAO = "0.8.22"
+VERSAO = "0.8.23"
 FORMATO = "lro.viga-mista/1"
 LIMITE = 8_000_000
 VINCULO = "Vínculos da viga na fase final"

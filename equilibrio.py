@@ -11,7 +11,7 @@ https://www.purdue.edu/freeform/statics/wp-content/uploads/sites/13/2019/12/Revi
 Engineering Statics, 8.5, https://engineeringstatics.org/VM_relations.html
 """
 from itertools import combinations
-from math import isfinite, sqrt
+from math import isfinite, sqrt, ulp
 
 from calculo import estacoes_automaticas, racional
 from interacao import aviso_zero_interno
@@ -262,17 +262,18 @@ def _leituras(vao, apoios, ze, zd, msd, criticas, internos):
         apoio = apoios.get(lado, {})
         aco = apoio.get("aco") or {}
         if aco.get("metodo") in (CENTRO,TOPO) and aco.get("m_extremo") is not None:
-            leituras.append((f"Apoio {lado} • extremo de Lb",x+sentido*aco["lb"],-aco["m_extremo"]))
+            extremo = float(racional(x)+sentido*racional(aco["lb"]))
+            leituras.append((f"Apoio {lado} • extremo de Lb",extremo,-aco["m_extremo"]))
         if aco.get("mcl") is not None and aco.get("lb") is not None:
-            comp = sentido * aco["lb"]
+            comp = sentido * racional(aco["lb"])
             # Na análise da mesa livre os extremos podem ter sido reordenados.
-            leituras.append((f"Apoio {lado} • M2", x + comp, aco.get("m_outro", aco.get("m2"))))
-            leituras.append((f"Apoio {lado} • MCL", x + comp/2, aco["mcl"]))
+            leituras.append((f"Apoio {lado} • M2", float(racional(x)+comp), aco.get("m_outro", aco.get("m2"))))
+            leituras.append((f"Apoio {lado} • MCL", float(racional(x)+comp/2), aco["mcl"]))
     for trecho in internos:
         a, b = trecho["inicio_mm"], trecho["fim_mm"]
         leituras.extend((("Contenção inicial", a, trecho["momento_inicio_kNm"]),
                          ("Contenção final", b, trecho["momento_fim_kNm"]),
-                         ("MCL interno", (a+b)/2, trecho["mcl"])))
+                         ("MCL interno", float((racional(a)+racional(b))/2), trecho["mcl"])))
     # A validação da seção crítica sinaliza as ordenadas fora do domínio.
     # Uma seção inválida não elimina a checagem entre os demais pontos.
     leituras.extend(("Seção crítica", x, m) for x, m in criticas if ze < x < zd and 0 <= m <= msd)
@@ -543,11 +544,15 @@ def conferir_equilibrio(caso, apoios=None, criticas=(), internos=(), *, conv=1.,
     trechos = []
     critico = None
     conflitos = []
+    # Diferenças residuais de representação de coordenadas calculadas
+    # (subtração e ponto médio) não constituem um trecho de viga.
+    erro_binario = 4*ulp(float(caso.vao))
+    maior_secante = 0.
     for i, j in combinations(range(len(pontos)), 2):
         a, ma = pontos[i]
         b, mb = pontos[j]
         dx, dm = b-a, abs(mb-ma)
-        if dx == 0:
+        if dx <= erro_binario:
             if dm > erro_m + 1e-9:
                 conflitos.append(a)
             continue
@@ -562,6 +567,7 @@ def conferir_equilibrio(caso, apoios=None, criticas=(), internos=(), *, conv=1.,
         else:
             minimo = 1000*dm/dx
         limite = 1000*max(0., dm-erro_m)/(dx+passo)
+        maior_secante = max(maior_secante, minimo)
         t = dict(inicio_mm=a, fim_mm=b, delta_m_kNm=dm, v_min_kN=minimo, limite_kN=limite)
         if j == i+1:
             trechos.append(t)
@@ -620,7 +626,7 @@ def conferir_equilibrio(caso, apoios=None, criticas=(), internos=(), *, conv=1.,
     if zeros:
         mensagem = (aviso_zero_interno(zeros[0])+" "+mensagem).strip()
     bloqueia = pico_nulo or bool(zeros) or (bool(mensagem) and uniforme)
-    secante = max(t["v_min_kN"] for t in trechos)
+    secante = maior_secante
     return dict(v_informado_kN=v, v_min_kN=max(secante, diagrama["v_min_kN"] if diagrama else 0.),
                 v_secante_kN=secante, diagrama=diagrama, bloqueia=bloqueia,
                 tolerancia_v_kN=passo/2, critico=critico, pontos=[dict(x_mm=x, m_kNm=m) for x,m in pontos],

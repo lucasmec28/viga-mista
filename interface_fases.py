@@ -176,6 +176,7 @@ def concretagem(form,p,nome,fy,unid,conv, *, confirmar_binario=None, recuperar_t
                "Registre outros trechos se o maior M e o maior Lb ocorrerem em locais diferentes. Zero explícito indica ausência desse sinal.")
     checks, detalhes, faltas = [], [], []
     momentos_obra = []
+    diagramas_parciais = []
     for sinal,mesa in (("positivo","superior"),("negativo","inferior")):
         n = form.number_input("Trechos a verificar • momento "+sinal,1,10,1,key="obra/"+sinal+"/n")
         recuperados = recuperar_trechos(sinal, n) if recuperar_trechos else []
@@ -203,6 +204,14 @@ def concretagem(form,p,nome,fy,unid,conv, *, confirmar_binario=None, recuperar_t
                     falha = _falha_local(form,chave,p,nome,fy,msd,titulo)
                     if falha:
                         checks.append(falha)
+                    # zg e a resistência à FLT não entram no equilíbrio dos
+                    # dois diagramas simples. Não atribuir MRd a este trecho.
+                    lb = form.valores.get(chave+"/lb")
+                    padrao = form.valores.get(chave+"/diagrama")
+                    if (mesa == "superior" and form.valores.get(chave+"/estabilidade") == TOPO
+                            and lb and lb > 0 and padrao in (UNIFORME, CENTRAL)):
+                        diagramas_parciais.append(dict(titulo=titulo,metodo=TOPO,mesa=mesa,
+                                                       msd=msd,lb=lb,diagrama=padrao))
                     continue
                 if linha["metodo"] == CENTRO:
                     _referencia_cb(form, linha, chave, faltas)
@@ -258,7 +267,8 @@ def concretagem(form,p,nome,fy,unid,conv, *, confirmar_binario=None, recuperar_t
                     checks.append((t["titulo"]+" • limite sem binário intermediário",t["msd"],
                                    limite,"kN·m","5.4.2.3 a / equilíbrio"))
         saltos = []
-        for trecho in detalhes:
+        trechos_corte = detalhes + diagramas_parciais
+        for trecho in trechos_corte:
             # O formulário já converte as leituras para kN·m. A precisão
             # de comparação permanece a mesma quando só a exibição muda.
             equilibrio = conferir_cortante_obra(trecho, v, incluir_parcial=True)
@@ -298,7 +308,7 @@ def concretagem(form,p,nome,fy,unid,conv, *, confirmar_binario=None, recuperar_t
                 else:
                     faltas.append(mensagem)
         try:
-            cortes = corte_obra(detalhes, v, cortante_aco(p,fy))
+            cortes = corte_obra(trechos_corte, v, cortante_aco(p,fy))
             checks.extend(cortes)
             if cortes and cortes[-1][0] == MINIMO_OBRA:
                 st.caption("O maior cortante mínimo dos diagramas de obra também é comparado com a "

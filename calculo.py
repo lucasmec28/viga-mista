@@ -70,10 +70,12 @@ class Perfil:
 
     @classmethod
     def soldado(cls, d, bi, bs, ti, ts, tw):
-        area, _, ix = propriedades_chapas(d, bi, bs, ti, ts, tw)
+        _, _, ix = propriedades_chapas(d, bi, bs, ti, ts, tw)
         # A altura livre do soldado nasce das três cotas. No laminado, h
         # continua sendo o valor tabelado, já descontados os raios.
         h = ValorCalculado(racional(d)-racional(ti)-racional(ts))
+        area = ValorCalculado(racional(bi)*racional(ti) + racional(bs)*racional(ts)
+                              + racional(h)*racional(tw))
         return cls(d, bs, tw, ts, h, area, ix, bi, ti)
 
     @property
@@ -208,14 +210,17 @@ def momento_plastico(p, fyd, compressao, bloco, altura_laje):
     larguras da mesa e da alma, sem modelar separadamente as concordâncias.
     A comparação com Zx em fases.py é uma verificação de sensibilidade.
     """
-    a_comprimida = max(0, (p.area-compressao/fyd)/2)
-    a_mesa = p.bf*p.tf
+    # A fronteira entre alma e mesa inferior pertence à alma. Não
+    # arredondar a área nem criar uma folga no limite do método.
+    a_comprimida = max(0, (racional(p.area)-racional(compressao)/racional(fyd))/2)
+    a_mesa = racional(p.bf)*racional(p.tf)
     if a_comprimida <= a_mesa:
         profundidade = a_comprimida/p.bf
         primeiro_momento = a_comprimida*profundidade/2
     else:
-        if a_comprimida > a_mesa + p.hw*p.tw and (p.bf != p.bi or p.tf != p.ti):
-            raise ValueError("A linha neutra plástica alcança a mesa inferior. O método implementado abrange a linha neutra na laje, na mesa superior ou na alma.")
+        altura = racional(p.d)-racional(p.tf)-racional(p.ti)
+        if a_comprimida > a_mesa + altura*racional(p.tw) and (p.bf != p.bi or p.tf != p.ti):
+            raise ValueError("A linha neutra plástica entra na mesa inferior. O método implementado abrange a linha neutra na laje, na mesa superior ou na alma.")
         a_alma = a_comprimida-a_mesa
         profundidade = p.tf+a_alma/p.tw
         primeiro_momento = a_mesa*p.tf/2+a_alma*(p.tf+(profundidade-p.tf)/2)
@@ -552,7 +557,7 @@ def verifica(c):
     qc, qs, qs_max = _resistencias_pino(c.diametro, c.fu_pino, c.fck, c.ec, rg, rp, rp_max)
     q_kN = min(qc, qs, key=racional)
     q_max = min(qc, qs_max, key=racional)
-    q = q_kN*1000
+    q = racional(q_kN)*1000
     # Hipótese do modelo uniforme, não limite normativo para o recuo do apoio.
     # A mesma lista de posições deve dar o mesmo resultado, qualquer que seja a origem.
     recuos = (posicoes[0], c.vao-posicoes[-1])
@@ -571,16 +576,16 @@ def verifica(c):
     ne = contar(posicoes,c.nulo_esq,c.x_max,c.pinos_linha)
     nd = contar(posicoes,c.x_max,c.fim_positivo,c.pinos_linha)
     n = min(ne, nd)
-    fyd = c.fy/GA
+    fyd = ValorCalculado(racional(c.fy)/racional(GA))
     tensao_bloco = tensao_bloco_concreto(c.fck)
     fhd_kN = _forca_interacao(c)
-    fhd = fhd_kN*1000
+    fhd = racional(fhd_kN)*1000
     n_integral = minimo_inteiro(fhd_kN, q_kN)
     rho = p.rho
     eta0 = 1-E/(580*c.fy)*(0.75-0.45*rho-(0.030-0.015*rho)*c.le_positivo/1000)
 
     def flexao(pinos):
-        comp = fhd if pinos >= n_integral else min(pinos*q, fhd)
+        comp = ValorCalculado(fhd if pinos >= n_integral else min(pinos*q, fhd))
         bloco = comp/(tensao_bloco*b)
         mrd = momento_plastico(p, fyd, comp, bloco, c.altura_laje)
         cr = max(0.7, c.msd/mrd)
