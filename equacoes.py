@@ -659,7 +659,15 @@ def desenvolvimento(c,r,checks,meta):
                     nota("Sem salto de momento, cada leitura em p impõe |M(x)| ≥ |M(p)| − |V|máx |x − p| "
                          "com distâncias em metros. Vale o maior limite inferior não negativo.")
                 v.update(M_sup=teto.get("maximo_limite_kNm",teto["maximo_global_kNm"]),S_conh=teto["soma_ponderada"])
-                eq("C_b_teto","12.5*M_sup/(2.5*M_sup+S_conh)")
+                if faixa := teto.get("faixa_pico"):
+                    nota("Entre os quartos de Lb e os zeros, o pico possível M impõe a cada ordenada "
+                         "|Mi| ≥ máx(mínimo conhecido, M − |V|máx Di). Di é a maior distância até "
+                         "as extremidades da faixa. O menor S/M entre todas as faixas limita Cb. "
+                         "Os valores auxiliares abaixo não são leituras do diagrama.")
+                    v.update(M_aux=faixa["pico_kNm"],S_aux=faixa["soma_kNm"])
+                    eq("C_b_teto","12.5*M_aux/(2.5*M_aux+S_aux)")
+                else:
+                    eq("C_b_teto","12.5*M_sup/(2.5*M_sup+S_conh)")
                 eq("C_b","1")
             if ctrl := t.get("controle_cb"):
                 v.update(M_A=ctrl["ma_kNm"], M_B=ctrl["mb_kNm"], M_C=ctrl["mc_kNm"],

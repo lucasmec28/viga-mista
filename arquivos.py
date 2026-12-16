@@ -9,7 +9,7 @@ from catalogos import BITOLAS, DECKS, MODOS_BF, PINOS
 from interacao import ler_regioes, normalizar_lote, leituras_lote
 from rastreio import META_IMPORTACAO, assinatura
 
-VERSAO = "0.8.30"
+VERSAO = "0.8.31"
 FORMATO = "lro.viga-mista/1"
 LIMITE = 8_000_000
 VINCULO = "Vínculos da viga na fase final"
@@ -60,6 +60,7 @@ def _do_vinculo(campo):
                               "Seção ", "Pré-cura no perfil", "Pós-cura de curta", "Pós-cura de longa"))
             or campo in CAMPOS_LIMITE
             or campo in {FLECHA, "flecha/parcela", "método_flecha",
+                         "Conferir esforços da fase de concretagem com resistências do perfil isolado",
                          "Cortante máximo de cálculo em módulo (kN)", "Momento máximo no meio do vão",
                          "Distância do apoio esquerdo a M máximo (mm)",
                          "Há cargas concentradas em seções intermediárias", "Número de seções críticas adicionais",

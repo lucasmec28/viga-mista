@@ -814,6 +814,9 @@ def resultados_apoio(c,r,nome,lado,entrada,apoios=None,unid="kN·m",conv=1.,*,le
                 limites = ", ".join(f"|{k}| ≥ {_numero(v,6)} kN·m" for k,v in minimos.items())
                 leituras_txt = ", ".join(filter(None, (leituras_txt, limites)))
                 leituras_txt += f" (sem binário, |VSd| máximo de {_numero(c.vsd,6)} kN)"
+            if teto.get("faixa_pico"):
+                leituras_txt = ((leituras_txt+". " if leituras_txt else "") +
+                               f"Posições possíveis do pico em Lb, sem binário, com |VSd| máximo de {_numero(c.vsd,6)} kN")
             informado, maximo = par(teto["cb_informado"],teto["teto"],6)
             msg = (f"Apoio {lado} • Cb informado de {informado} supera "
                    f"o teto de {maximo} para {leituras_txt}. "

@@ -154,6 +154,39 @@ def _limite_momento_cb(a, b, ze, zd, me, msd, md, vsd):
     return max(msd if a < zd and b > ze else 0., me if a < ze else 0., md if b > zd else 0.)
 
 
+def _minimo_relativo_cb(a, lb, ze, zd, me, msd, md, v, referencias, pisos, mmax):
+    """Limite inferior de (3|MA|+4|MB|+3|MC|)/Mmax sem salto de momento.
+
+    Dividir Lb nos quartos e nos zeros. Se o pico M ocorrer em uma dessas
+    faixas, a distância até i não passa de Di, a maior até suas duas bordas.
+    Portanto |Mi| >= max(piso_i, M - V Di), com Di em metros. Para uma
+    faixa, a soma dividida por M é linear por partes em 1/M. Seu mínimo
+    ocorre num extremo ou em M = piso_i + V Di. Tomar o menor entre
+    todas as faixas não presume a posição do pico nem a forma do diagrama.
+    """
+    b = a+lb
+    xs = [a+i*lb/4 for i in (1,2,3)]
+    pesos = (3,4,3)
+    divisao = sorted({a,b,*xs,*(x for x in (ze,zd) if a<x<b)})
+    conhecido = max([*pisos,*(abs(m) for x,m in referencias if a<=x<=b)])
+    if conhecido<=0 or conhecido>mmax:
+        return None
+    menor = None
+    for u,w in zip(divisao,divisao[1:]):
+        cap = min(mmax,_limite_momento_cb(u,w,ze,zd,me,msd,md,v))
+        if cap < conhecido:
+            continue
+        perdas = [v*max(abs(x-u),abs(x-w))/1000 for x in xs]
+        quebras = [m+d for m,d in zip(pisos,perdas) if conhecido < m+d < cap]
+        for pico in (conhecido,cap,*quebras):
+            s = sum(p*max(m,pico-d) for p,m,d in zip(pesos,pisos,perdas))
+            razao = s/pico
+            if menor is None or razao < menor["razao"]:
+                menor = dict(razao=razao, soma_kNm=s, pico_kNm=pico,
+                             inicio_mm=u, fim_mm=w, variacoes_kNm=perdas)
+    return menor
+
+
 def limite_cb_parcial(lado, dados, apoios, vao, ze, xmax, zd, msd, leituras=(), *, vsd=None, internos=()):
     """Teto necessário de Cb por 5.4.2.3 a, sem inventar ordenadas.
 
@@ -196,12 +229,17 @@ def limite_cb_parcial(lado, dados, apoios, vao, ze, xmax, zd, msd, leituras=(), 
                 if minimo > 1e-10:
                     minimos[chave] = minimo
                     parcela += peso*minimo
-    if not parcela:
-        return None
     teto = 12.5*mmax/(2.5*mmax+parcela)
-    if dados["cb"] <= teto:
+    faixa = None
+    if referencias:
+        pisos = [conhecidos.get(k,minimos.get(k,0.)) for k in ("MA","MB","MC")]
+        candidato = _minimo_relativo_cb(a,lb,ze,zd,me,msd,md,vsd,referencias,pisos,mmax)
+        if candidato and candidato["razao"] > parcela/mmax+1e-12:
+            faixa = candidato
+            teto = 12.5/(2.5+faixa["razao"])
+    if dados["cb"] <= teto+1e-12:
         return None
-    return dict(cb_informado=dados["cb"], teto=teto, cb_adotado=1.,
+    return dict(cb_informado=dados["cb"], teto=teto, cb_adotado=1., faixa_pico=faixa,
                 momentos_conhecidos=conhecidos, soma_ponderada=parcela,
                 momentos_minimos=minimos, vsd_kN=vsd,
                 maximo_global_kNm=max(me,md,msd), maximo_limite_kNm=mmax,
