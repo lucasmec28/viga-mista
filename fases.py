@@ -42,7 +42,7 @@ def propriedades(p, nome):
     zx = float(_zx_simetrico(p, nome))
     if nome in TORSOES:
         _, iy, it, cw = TORSOES[nome]
-        return zx, iy*1e4, it*1e4, cw*1e6
+        return zx, float(racional(iy)*10000), float(racional(it)*10000), float(racional(cw)*1000000)
     return (zx, p.iy_chapas,
             (2*p.bf*p.tf**3+p.hw*p.tw**3)/3, p.bf**3*p.tf*(p.d-p.tf)**2/24)
 
@@ -59,7 +59,7 @@ def sensibilidade_laminado(c, nome, r, lote=()):
     if nome not in TORSOES:
         return []
     p, fyd = c.perfil, c.fy/GA
-    zx = TORSOES[nome][0]*1000
+    zx = float(_zx_simetrico(p, nome))
 
     def comparar(rotulo, pico, msd, mrd, comp, bloco):
         # Para LNP na laje ou na mesa, a parte comprimida não atinge os raios.

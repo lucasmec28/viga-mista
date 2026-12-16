@@ -3,12 +3,13 @@ import json
 from math import isfinite
 
 from ajudas import ajuda_campo
+from formatacao import linha_unica
 from fechamento import ESTUDO, MODO
 from catalogos import BITOLAS, DECKS, MODOS_BF, PINOS
 from interacao import ler_regioes, normalizar_lote, leituras_lote
 from rastreio import META_IMPORTACAO, assinatura
 
-VERSAO = "0.8.23"
+VERSAO = "0.8.24"
 FORMATO = "lro.viga-mista/1"
 LIMITE = 8_000_000
 VINCULO = "Vínculos da viga na fase final"
@@ -51,11 +52,6 @@ def modo_importacao(versao):
     # Inclui versão ausente ou desconhecida. Exigir o formulário completo
     # evita aplicar transformações históricas que apagariam entradas válidas.
     return "revalidar"
-
-
-def _linha_unica(texto):
-    """Mesmo tratamento na digitação, na colagem de planilhas e na leitura do JSON."""
-    return "".join(" " if ord(c)<32 else c for c in texto)
 
 
 def _do_vinculo(campo):
@@ -166,7 +162,7 @@ def ler_caso(conteudo):
         if isinstance(v,str):
             if len(v)>240 or any(ord(ch)<32 and ch not in "\t\r\n" for ch in v):
                 raise ValueError("O texto de um campo é inválido.")
-            campos[k] = _linha_unica(v)
+            campos[k] = linha_unica(v)
         if type(v) in (int,float) and not -1e18 <= v <= 1e18:
             raise ValueError("Valor numérico fora do intervalo suportado.")
     # O fator fica no rascunho da sessão mesmo quando a unidade ativa é kN·m.
@@ -581,7 +577,7 @@ class Formulario:
         else:
             resultado=getattr(self.st,metodo)(label,opcoes,index=opcoes.index(valor),key=chave,**kwargs)
         if metodo == "text_input":
-            resultado = _linha_unica(resultado)
+            resultado = linha_unica(resultado)
         self.valores[campo]=resultado
         return resultado
 

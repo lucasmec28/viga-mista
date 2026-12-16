@@ -7,7 +7,7 @@ import streamlit as st
 from arquivos import Formulario, LIMITE_MM, _em_knm
 from diagramas import LIMITE, integrar_diagramas, ler_diagramas, momentos_apoios
 from fases import secao_fissurada
-from formatacao import decimal_br, par
+from formatacao import decimal_br, par, linha_unica
 from rastreio import assinatura_diagramas, confirmacao_valida
 
 PROPORCIONAL = "L / divisor"
@@ -650,13 +650,13 @@ def confirmar_diagramas(base, atual, campos, vao, faltas):
                 if atual.get("assinatura"):
                     st.info("A confirmação anterior não cobre este CSV e os dados atuais da viga. "
                             "Confira o diagrama e informe a origem novamente.")
-                origem = st.text_input(
+                origem = linha_unica(st.text_input(
                     "Origem dos diagramas: modelo/revisão e combinação",
-                    value=atual["referencia"][:240] if atual.get("estado") == "pendente"
+                    value=linha_unica(atual["referencia"][:240]) if atual.get("estado") == "pendente"
                           and isinstance(atual.get("referencia"), str) else "",
                     key=f"{base}/{sig}/origem", max_chars=240,
                     help="Identifique o modelo, a revisão e a combinação ELS dos incrementos. "
-                         "Ver ABNT NBR 8800:2024, B.2.4, B.3.3 e L.1.2.").strip()
+                         "Ver ABNT NBR 8800:2024, B.2.4, B.3.3 e L.1.2.")).strip()
                 if st.button("Confirmar diagramas para os dados atuais", key=f"{base}/{sig}/sim",
                              disabled=not origem, help="Confirme após conferir as unidades, "
                              "os apoios e as fases de carga. A confirmação vale para este CSV e esta viga."):

@@ -1,7 +1,7 @@
 """Dados geométricos em mm. L comercial do pino e altura instalada são campos distintos."""
 from dataclasses import dataclass
 
-from calculo import Perfil, largura_meia_altura
+from calculo import Perfil, largura_meia_altura, racional
 
 MBP = "https://api.aecweb.com.br/cls/catalogos/20206/34402/Folder-Steel-Deck-V3.pdf"
 METFORM = "https://metform.com.br/"
@@ -213,4 +213,5 @@ SOB_ENCOMENDA = {
 
 def perfil_catalogo(nome):
     d,bf,tw,tf,h,a,i = BITOLAS[nome]
-    return Perfil(d,bf,tw,tf,h,a*100,i*10000)
+    # Converter o decimal tabelado antes de comparar Fhd com a soma de QRd.
+    return Perfil(d,bf,tw,tf,h,float(racional(a)*100),float(racional(i)*10000))

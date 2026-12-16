@@ -3,6 +3,12 @@ from decimal import Decimal
 from math import inf
 
 
+def linha_unica(texto):
+    """Mantém acentos e símbolos. Separa os trechos de uma colagem por espaços."""
+    return "".join(" " if ord(c)<32 or 0xD800<=ord(c)<=0xDFFF
+                   or c in "\ufffe\uffff" else c for c in texto)
+
+
 def num(v, casas=2):
     if v == inf:
         return "∞"

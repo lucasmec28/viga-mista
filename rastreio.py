@@ -1,6 +1,7 @@
 """Separar dados de origem, confirmações externas e valores calculados."""
 import hashlib
 import json
+from formatacao import linha_unica
 
 META_IMPORTACAO = ("escopo_sem_secoes_criticas", "escopo_zeros_els", "envoltoria_tensoes_csv", "excecoes_conferidas", "cargas_area_entradas", "rastreabilidade_R27", "diagramas_flecha_ELS", "confirmacoes_els", "criterio_flecha",
                    "referencia_modelo", "diagramas_ativos_els", "regioes_positivas_elu", "cobertura_interacao_elu", "estacoes_informadas", "referencias_fechamento", "secoes_criticas_lote_csv", "cobertura_secoes_criticas_lote")
@@ -44,4 +45,5 @@ def assinatura_diagramas(campos, texto):
 
 def confirmacao_valida(entrada, hash_atual):
     return isinstance(entrada,dict) and entrada.get("assinatura") == hash_atual and isinstance(
-        entrada.get("referencia"),str) and bool(entrada["referencia"].strip())
+        entrada.get("referencia"),str) and bool(entrada["referencia"].strip()) and (
+        entrada["referencia"] == linha_unica(entrada["referencia"]))

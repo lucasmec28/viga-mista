@@ -19,6 +19,7 @@ from intervalos import intervalos_finais
 from arquivos import VERSAO, FORMATO, serializar_caso, FATOR_KGF, FATORES_KGF, Formulario, ImportacaoInvalida, ler_caso, modo_importacao
 from arquivos import CAMPOS_PERFIL, ESPESSURA_MBP, FASES_ELS, VAO, PASSO_TRANSVERSAL, GRUPO
 from rastreio import assinatura, origem_json, assinatura_flecha, confirmacao_valida
+from formatacao import linha_unica
 from diagramas import MODELO as MODELO_CSV
 from servico import limite_flecha, selecionar_diagramas, confirmar_diagramas, mostrar_inercias
 from servico import efeito_residual, compor_incrementos, conferir_apoios_csv, aviso_apoios_csv
@@ -1263,9 +1264,9 @@ def exibir(form):
             else:
                 with st.expander(f"{rotulo} • confirmar origem da flecha",expanded=False):
                     st.warning(f"{valor:.2f} mm aguardando confirmação para os dados atuais.".replace(".",","))
-                    fonte = st.text_input("Modelo/revisão e combinação de serviço",
-                        value=rascunhos_els.get(fase, ""),
-                        key=base_key+"/"+hash_atual+"/texto",help=ajuda_campo("Modelo/revisão e combinação de serviço"),max_chars=240).strip()
+                    fonte = linha_unica(st.text_input("Modelo/revisão e combinação de serviço",
+                        value=linha_unica(rascunhos_els.get(fase, "")),
+                        key=base_key+"/"+hash_atual+"/texto",help=ajuda_campo("Modelo/revisão e combinação de serviço"),max_chars=240)).strip()
                     if st.button("Confirmar valor informado",key=base_key+"/"+hash_atual+"/botao",disabled=not fonte):
                         confirmacoes[fase] = {"assinatura":hash_atual,"referencia":fonte}
                         nova_confirmacao = True
@@ -1918,8 +1919,10 @@ def exibir(form):
             with st.expander("Registros para o fechamento de projeto", expanded=False):
                 st.caption("Referências externas não são recalculadas pelo app. Cite documento/revisão e item do responsável. Ao alterar as entradas, confirme novamente.")
                 for chave,titulo,descricao in exigencias:
-                    ref = st.text_input(titulo,value=valores.get(chave,"") if isinstance(valores,dict) and isinstance(valores.get(chave),str) else "",
-                                        help=ajuda_campo(titulo,complemento=descricao),max_chars=240,key=f"fechamento/{form.revisao}/{resumo}/{chave}").strip()
+                    anterior = valores.get(chave) if isinstance(valores,dict) else None
+                    inicial = linha_unica(anterior[:240]) if isinstance(anterior,str) else ""
+                    ref = linha_unica(st.text_input(titulo,value=inicial,
+                                        help=ajuda_campo(titulo,complemento=descricao),max_chars=240,key=f"fechamento/{form.revisao}/{resumo}/{chave}")).strip()
                     if ref:
                         refer_fechamento[chave]=dict(titulo=titulo,referencia=ref)
                     else:
