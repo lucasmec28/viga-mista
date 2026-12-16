@@ -330,19 +330,27 @@ def conferir_obra_assinada(detalhes, checks, faltas, p, nome, fy, unid, conv):
         if d["metodo"] != TRACIONADA:
             continue
         campo, leitura = max((("M2",d["m2"]),("MCL",d["mcl"])),key=lambda v:v[1])
-        if leitura <= 0 or (maximo > 0 and leitura <= maximo + .0005 + 1e-9):
+        if leitura <= 0:
             continue
+        # A tolerância de leitura serve para identificar um pico já lançado.
+        # Nunca a somar à resistência conhecida do perfil ou do trecho.
+        teto = limites_locais(p, nome, fy)["teto_aco"]
+        excede = leitura > teto + 1e-9
+        if excede:
+            trecho = d["titulo"].rsplit(" • ",1)[-1]
+            checks.append((f"Construção • {campo} positivo no {trecho} de M1 negativo • teto da seção",
+                           leitura,teto,"kN·m","5.4.2 e Anexo D"))
+        if maximo > 0 and leitura <= maximo + .0005 + 1e-9:
+            if leitura <= maximo + 1e-9:
+                continue
+            if not excede and any(t["mesa"] == "superior" and t["msd"] >= maximo-1e-9
+                                 and leitura <= t.get("mrd",0.)+1e-9 for t in detalhes):
+                continue
         mensagem = (f'{d["titulo"]} • {campo} = +{_momento_texto(leitura,unid,conv)}. '
                     f'O maior momento positivo verificado na obra é {_momento_texto(maximo,unid,conv)}. '
                     'Inclua o pico positivo e a estabilidade da mesa superior no trecho da mesma combinação.')
         faltas.append(mensagem)
         st.warning(mensagem)
-        # Já é possível reprovar acima do teto da seção, mas nunca aprovar só com ele.
-        teto = limite_fla(p,nome,fy)
-        if leitura > teto + 1e-9:
-            trecho = d["titulo"].rsplit(" • ",1)[-1]
-            checks.append((f"Construção • {campo} positivo no {trecho} de M1 negativo • teto da seção",
-                           leitura,teto,"kN·m","5.4.2 e Anexo D"))
 
 
 OBRA_ZERADA = ("A condição selecionada prevê esforços relevantes no aço, mas os momentos "

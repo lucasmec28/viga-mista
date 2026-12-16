@@ -278,13 +278,21 @@ def exibir(form):
                 if tem_borda:
                     borda = campo(eixo_borda,250)
                     limites.append(borda)
+                chave_exclusao = "borda/excluir/" + lado
+                exibir_exclusao = tem_borda and borda > 0
+                recuperou_exclusao = form.alternar_entradas(
+                    chave_exclusao, exibir_exclusao, campos=(chave_exclusao,))
                 excluir = criterio == "Sem laje"
                 if excluir:
                     borda = 0.
                     st.info("Sem laje deste lado considera a borda no eixo da viga (0 mm). Se o concreto avança além do eixo, use Borda livre e informe a cota real. É possível desprezar só a colaboração na flexão.")
-                elif tem_borda and borda > 0:
+                elif exibir_exclusao:
                     excluir = form.checkbox(f"Desprezar a colaboração na flexão • lado {lado}",
-                                            key="borda/excluir/"+lado)
+                                            key=chave_exclusao)
+                    if recuperou_exclusao:
+                        estado = "desprezada" if excluir else "considerada"
+                        st.info(f"Opção recuperada para o lado {lado}. A colaboração na flexão está {estado}. "
+                                "Confira se essa escolha se aplica à borda atual.")
                 larguras.append(0. if excluir else min(limites))
                 faixas.append(faixa_mm(vizinha,borda,criterio == "Sem laje"))
                 contorno_laje.append(borda if borda != float("inf") else None)
