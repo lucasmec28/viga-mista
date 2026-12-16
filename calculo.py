@@ -322,6 +322,11 @@ def geometria_nervura(c, passo_minimo=None):
     for passo in (c.passo_nervuras, passo_minimo):
         if passo is not None and (not isfinite(passo) or passo <= 0 or
                 any(v is not None and racional(v) >= racional(passo) for v in (c.bf_nervura, fundo, topo, largura))):
+            if passo is passo_minimo and c.desvios_estacoes is not None:
+                raise ValueError(f"Os desvios informados não permitem separar as nervuras. O menor passo "
+                                 f"entre centros pode atingir no máximo {passo:g} mm. As aberturas precisam "
+                                 "ser menores que esse valor. Confira o corte do deck, as posições reais "
+                                 "dos pinos e o desvio de cada estação em relação à sua nervura.")
             raise ValueError(f"As aberturas da nervura devem ser menores que o passo entre duas nervuras ({passo:g} mm). Confira o corte e a modulação da fôrma.")
         if passo is not None and c.paredes_retas and largura is None and fundo is not None and topo is None:
             # L.2.6.1 b. bF pode ter sido reduzida. Trata-se de um limite
@@ -513,7 +518,10 @@ def verifica(c):
     intervalos = [x2-x1 for x1,x2 in zip(posicoes,posicoes[1:])]
     passo_min = min(intervalos, default=None)
     passo_max = max(intervalos, default=None)
-    passo_centros = _passo_entre_nervuras(posicoes, c.desvios_estacoes) if c.eixos_projeto else None
+    # O alinhamento dos pinos na malha não garante o alinhamento dos centros.
+    # Com desvios por estação a mesma geometria física vale em ambos os modos.
+    conferir_centros = c.eixos_projeto or c.desvios_estacoes is not None
+    passo_centros = _passo_entre_nervuras(posicoes, c.desvios_estacoes) if conferir_centros else None
     desvio_nervura, folgas_nervura = geometria_nervura(c, passo_centros)
     # L.4.2.1.3. Comparar ambas as folgas antes da conversão para a tela.
     # A força que mobiliza o laço e a costura pode ser maior no outro sentido.

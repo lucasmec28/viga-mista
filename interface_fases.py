@@ -5,7 +5,7 @@ from calculo import cortante_aco
 from cortantes import MINIMO_OBRA, corte_obra
 from formatacao import par
 from equilibrio import aviso_ordenada, conferir_cortante_obra, cb_do_trecho, limite_cb_parcial, extremo_oposto, ordenada_l1
-from equilibrio import conflito_cargas_l1
+from equilibrio import conflito_cargas_l1, teto_cb_obra
 from fases import (CENTRAL, CENTRO, CONTINUA, CRITICO, DIST_MCR, DIST_SIMPL, EXTERNO, GERAL,
                    METODOS, TOPO, TRACIONADA, UNIFORME, cdist_l1, limite_fla, limites_locais, negativo_misto, resistencia_aco)
 
@@ -216,6 +216,41 @@ def concretagem(form,p,nome,fy,unid,conv, *, confirmar_binario=None):
     if v is None or p is None:
         faltas.append("Construção • informar o cortante do modelo de execução.")
     if p is not None:
+        conflitos_cb = []
+        for trecho in detalhes:
+            teto = teto_cb_obra(trecho, v)
+            if teto is None:
+                continue
+            informado, maximo = par(trecho["cb"], teto, 6)
+            aviso = (f"{trecho['titulo']} • Cb = {informado} supera o limite de {maximo} sem "
+                     "binário intermediário. Confira MSd, |VSd| máximo, Lb e os momentos nos "
+                     "quartos do mesmo trecho. Recalcule Cb pelo diagrama ou use 1,00.")
+            st.warning(aviso)
+            conflitos_cb.append((trecho, teto, aviso))
+        if conflitos_cb:
+            justificado = confirmar_binario is not None and confirmar_binario(
+                "binario_cb_obra", "Na concretagem, conferi os binários intermediários que explicam os valores de Cb indicados",
+                "Uma força pontual isolada não provoca salto de momento. Confira o diagrama e a "
+                "aplicabilidade do método do Cb com o binário indicado. Registre os valores, as "
+                "posições e a memória no fechamento. ABNT NBR 8800:2024, 5.4.2.3 a.",
+                [form.valores.get("Identificação da viga ou combinação"),
+                 form.valores.get("Vão da viga entre eixos de apoio (mm)"), vars(p), nome, fy, v, detalhes])
+            for t, teto, aviso in conflitos_cb:
+                t["controle_cb_obra"] = dict(teto=teto, binario_declarado=bool(justificado),
+                                             vsd_kN=v, cb_informado=t["cb"])
+                if justificado:
+                    t["origem_cb"] += " • Binário intermediário declarado. Conferir referência de fechamento."
+                    continue
+                # O valor informado fica no diagnóstico, sem produzir atendimento.
+                # Se até o maior Cb possível reprova, preservar essa reprovação.
+                faltas.append(aviso)
+                limite = resistencia_aco(p,nome,fy,CENTRO,lb=t["lb"],cb=teto)["mrd"]
+                t["controle_cb_obra"]["teto_mrd_kNm"] = limite
+                t["origem_cb"] += " • Apenas diagnóstico, sem validação do Cb. "+aviso
+                checks[:] = [q for q in checks if q[0] != t["titulo"]]
+                if t["msd"] > limite:
+                    checks.append((t["titulo"]+" • limite sem binário intermediário",t["msd"],
+                                   limite,"kN·m","5.4.2.3 a / equilíbrio"))
         saltos = []
         for trecho in detalhes:
             # O formulário já converte as leituras para kN·m. A precisão
@@ -265,7 +300,11 @@ def concretagem(form,p,nome,fy,unid,conv, *, confirmar_binario=None):
                            "A tolerância de preenchimento vale apenas para conferir os dados.")
         except ValueError as erro:
             faltas.append(str(erro))
-    if form.checkbox("Verificar flecha durante a concretagem (ELS)",key="obra/els"):
+    verificar_flecha = form.checkbox("Verificar flecha durante a concretagem (ELS)", key="obra/els")
+    if "obra/els" in st.session_state.get("ultimo_formulario", {}):
+        if form.alternar_entradas("obra/els", verificar_flecha, campos=("obra/flecha", "obra/limite_flecha")):
+            st.info("Flecha e limite da concretagem recuperados como rascunho. Confira os valores e confirme a origem.")
+    if verificar_flecha:
         delta = entrada(form,"Flecha relativa na concretagem (mm)","obra/flecha")
         limite = entrada(form,"Limite de flecha na concretagem (mm)","obra/limite_flecha",.001)
         if delta is None or limite is None:

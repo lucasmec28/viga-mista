@@ -1814,6 +1814,10 @@ def exibir(form):
             if "binario" in excecoes:
                 exigencias.append(("binario", "Equilíbrio com momento externo aplicado",
                                    "Cite a combinação, a seção, o binário aplicado e o documento que demonstra o equilíbrio do trecho."))
+            if "binario_cb_obra" in excecoes:
+                exigencias.append(("binario_cb_obra","Cb na construção com binário intermediário",
+                                   "Identifique a combinação, os valores e as posições dos binários, o máximo de "
+                                   "momento e as leituras nos quartos de cada Lb. Cite o diagrama e a verificação de 5.4.2.3 a."))
             if "binario_obra" in excecoes:
                 exigencias.append(("binario_obra","Equilíbrio na construção com momento externo aplicado",
                                    "Identifique a combinação, o binário, sua posição e a demonstração do equilíbrio em cada trecho afetado. "

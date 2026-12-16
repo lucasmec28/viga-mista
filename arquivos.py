@@ -8,7 +8,7 @@ from catalogos import BITOLAS, DECKS, MODOS_BF, PINOS
 from interacao import ler_regioes, normalizar_lote, leituras_lote
 from rastreio import META_IMPORTACAO, assinatura
 
-VERSAO = "0.8.16"
+VERSAO = "0.8.17"
 FORMATO = "lro.viga-mista/1"
 LIMITE = 8_000_000
 VINCULO = "Vínculos da viga na fase final"
@@ -370,6 +370,9 @@ class Formulario:
             return False
         memoria = sessao.setdefault(f"entradas/{self.revisao}", {})
         anterior = sessao.get("ultimo_formulario", {})
+        if bloco == "obra" and not ativo:
+            # Ao desativar toda a concretagem, só os esforços serão recuperados.
+            memoria.pop("obra/els", None)
         if contexto:
             # O evento que oculta a medida pode também mudar o grupo, o deck ou o vão.
             origem = self.valores if ativo else anterior

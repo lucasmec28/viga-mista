@@ -13,7 +13,7 @@ Engineering Statics, 8.5, https://engineeringstatics.org/VM_relations.html
 from itertools import combinations
 from math import isfinite, sqrt
 
-from calculo import estacoes_automaticas
+from calculo import estacoes_automaticas, racional
 from interacao import aviso_zero_interno
 from fases import (CENTRAL, CENTRO, DIST_SIMPL, TOPO, TRACIONADA, UNIFORME,
                    PosicaoL1Incompativel, cb_uniforme_l1, cdist_l1)
@@ -408,6 +408,29 @@ def _uniforme_l1(caso, apoios, conv, leituras):
     return _diagrama("Tabela L.1 • carga uniforme", "(4 M0 + |Me − Md|) / L",
                      caso.vao, 4*m0+delta, inferior, .005, caso.vsd,
                      m0_kNm=m0, delta_apoios_kNm=delta)
+
+
+def teto_cb_obra(trecho, v):
+    """Teto necessário em 5.4.2.3 a, Rm = 1, sem binário interno.
+
+    Para um pico absoluto em p, |Mi|/Mp >= máx(0, 1 - V |xi-p| / Mp).
+    Como Mp >= MSd, substituir Mp por MSd só diminui esse limite. A soma
+    ponderada é linear por partes em p. Avaliar extremidades e quebras
+    encontra o menor denominador possível sem presumir a posição do pico.
+    """
+    if trecho.get("metodo") != CENTRO or trecho.get("cb", 1) <= 1 or v is None:
+        return None
+    m = racional(trecho["msd"])
+    if m <= 0:
+        return None
+    k = racional(v)*racional(trecho["lb"])/(4000*m)
+    pontos = {0, 1, 2, 3, 4}  # abscissa em quartos do comprimento destravado
+    if k:
+        pontos.update(x for i in (1, 2, 3) for x in (i-1/k, i+1/k) if 0 < x < 4)
+    def soma(p):
+        return sum(w*max(0, 1-k*abs(p-i)) for i,w in enumerate((3,4,3),1))
+    teto = 25/(racional(5)+2*min(map(soma, pontos)))
+    return float(teto) if trecho["cb"] > float(teto) else None
 
 
 def conferir_cortante_obra(trecho, v, conv=1., *, incluir_parcial=False):
