@@ -316,8 +316,9 @@ def desenvolvimento(c,r,checks,meta):
     eq("η_c","min(1,(40/f_ck)**(1/3))")
     eq("σ_c","0.85*η_c*f_cd","MPa")
     sec("Conectores de cisalhamento e distribuição")
+    razao_bh = float(racional(c.bf_nervura)/racional(c.hf))
     nota(f"Nervuras {'paralelas' if c.paralelo else 'perpendiculares'} à viga, {c.pinos_linha} pino(s) por estação. "
-         + (f"bF/hF = {numero(c.bf_nervura/c.hf,precisao(c.bf_nervura/c.hf,1.5))}. " if c.paralelo
+         + (f"bF/hF = {numero(razao_bh,precisao(razao_bh,1.5))}. " if c.paralelo
             else f"Menor distância eₘₕ = {coordenada(c.emh)} mm. ")
          +f"Coeficientes de grupo e posição segundo L.4.2.1: Rg = {numero(r['rg'])} e Rp = {numero(r['rp'])}.")
     pos=meta.get("posição_stud") or {}

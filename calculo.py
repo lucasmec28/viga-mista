@@ -521,7 +521,10 @@ def verifica(c, *, parcial_sem_vsd=False):
         raise ValueError("Informe uma capa de concreto e uma largura colaborante positivas.")
     if not alma_compacta(p, c.fy):
         raise ValueError("Alma fora do domínio plástico de L.2.3.1.1. Verifique pelo método elástico aplicável.")
-    if c.paralelo and c.bf_nervura/c.hf < 1.5 and c.pinos_linha != 1:
+    # Usar a mesma razão decimal para o domínio do grupo e seu fator Rg.
+    # Uma divisão binária pode transformar a igualdade em uma razão menor.
+    paralela_estreita = c.paralelo and 2*racional(c.bf_nervura) < 3*racional(c.hf)
+    if paralela_estreita and c.pinos_linha != 1:
         raise ValueError("L.4.2.1.2 não fornece Rg para esse grupo em nervura paralela estreita.")
     posicoes = list(c.estacoes_reais or estacoes_automaticas(c.vao,c.primeira,c.passo))
     if (not posicoes or len(posicoes)>5000 or not all(0 < x < c.vao for x in posicoes)
@@ -554,7 +557,7 @@ def verifica(c, *, parcial_sem_vsd=False):
             emh_max = livre/2 + desvio
             emh_min = livre/2 - desvio
     if c.paralelo:
-        rg = 1 if c.bf_nervura/c.hf >= 1.5 else 0.85
+        rg = 0.85 if paralela_estreita else 1
         rp = 0.75
     else:
         rg = (1, 0.85, 0.70)[c.pinos_linha-1]
