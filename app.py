@@ -25,7 +25,7 @@ from servico import limite_flecha, selecionar_diagramas, confirmar_diagramas, mo
 from servico import efeito_residual, compor_incrementos, conferir_apoios_csv, aviso_apoios_csv
 from servico import preparar_flecha, formulario_flecha, guardar_flecha, alternar_csv, descartar_flechas
 from fechamento import (COMPLETA, ESTUDO, MODO, REFERENCIAS, tensoes_elasticas_positivas,
-                        tensoes_elasticas_apoio, calcular_laco, situacao, atende_criterio)
+                        conferir_els_apoios, calcular_laco, situacao, atende_criterio)
 from cortantes import corte_principal, corte_parcial, cortes_lote, resumo_cortes, ESCOPO
 from interacao import MODELO_CORTE as MODELO_ELU, REFERENCIA as REF_INTERACAO, ler_lote, verificar_lote, leituras_lote, MODELO_CRITICAS, verificar_secoes_lote
 from interacao import separar_secoes, normalizar_lote, trecho_critico, trechos_lote
@@ -1399,6 +1399,7 @@ def exibir(form):
         # O aço isolado dos apoios independe do conector. Não estimar o
         # momento da seção mista com dados incompletos de pinos ou laje.
         negativos_parciais, aco_parcial, mistos_parciais = [], [], []
+        checks_servico, tensoes_parciais = [], []
         if caso is not None and not erro_fy:
             limites = None not in (xmax,ze,zd) and 0<=ze<xmax<zd<=vao
             diagrama = msd is not None and limites
@@ -1483,7 +1484,9 @@ def exibir(form):
                         if detalhe.get("limite_cb"):
                             pendentes.append(detalhe["origem_cb"])
                         aco_parcial.append(detalhe)
-        status = situacao(checks_obra + checks_internos + corte + negativos_parciais + mistos_parciais,
+            checks_servico, tensoes_parciais, falhas_servico = conferir_els_apoios(caso,secao,apoios,els_apoios)
+            pendentes.extend(falhas_servico)
+        status = situacao(checks_obra + checks_internos + corte + negativos_parciais + mistos_parciais + checks_servico,
                           pendentes, verificacoes_externas)
         with t4:
             avisar(motivo)
@@ -1498,7 +1501,7 @@ def exibir(form):
                            "As demais verificações da seção mista estão incompletas.")
             for fase, linhas in (("na construção", checks_obra), ("na estabilidade após a cura", checks_internos),
                                  ("no cortante após a cura", corte), ("nos apoios de aço isolado", negativos_parciais),
-                                 ("na seção mista", mistos_parciais)):
+                                 ("na seção mista", mistos_parciais), ("nas tensões de serviço dos apoios", checks_servico)):
                 reprovacoes = [f"{nome} · {numero(s)} / {numero(d)} {un}"
                                for nome,s,d,un,_ in linhas if not atende_criterio(s,d,un)]
                 if reprovacoes:
@@ -1510,6 +1513,7 @@ def exibir(form):
                          "equilibrio_elu":eq_parcial, "cortantes_lote":dados_parciais, "escopo_lote":ESCOPO if lote_elu else None,
                          "apoios_aco_parciais":negativos_parciais,
                          "flexao_mista_parcial":mistos_parciais,
+                         "tensoes_els_apoios":tensoes_parciais, "verificacoes_els_apoios":checks_servico,
                          "interacao_parcial_por_trecho":trechos_parciais, "interacao_lote_parcial":lote_parcial,
                          "resistências_por_trecho":detalhes_fases + detalhes_internos + aco_parcial})
 
@@ -1706,7 +1710,6 @@ def exibir(form):
                     checks.extend(checks_costura)
             if checar_obra:
                 checks.extend(checks_obra)
-            resultados_els_apoios = []
             for lado, negativas in apoios.items():
                 try:
                     verificacoes, detalhe = resultados_apoio(caso,r,nome,lado,negativas,apoios,unid,conv,
@@ -1731,17 +1734,9 @@ def exibir(form):
                                 st.info(escopo)
                             if not completa:
                                 verificacoes_externas.append(escopo)
-                        if lado in els_apoios:
-                            try:
-                                tensoes = tensoes_elasticas_apoio(caso,detalhe,*els_apoios[lado])
-                            except ValueError as erro:
-                                faltas.append(f"ELS apoio {lado} • {erro}")
-                            else:
-                                for l in ("inferior","superior"):
-                                    checks.append((f"Tensão de serviço • mesa {l} • apoio {lado}",abs(tensoes[l]),fy,"MPa","L.1.2.3"))
-                                if tensoes["armadura"] is not None:
-                                    checks.append((f"Tensão de serviço • armadura • apoio {lado}",abs(tensoes["armadura"]),detalhe["fys"],"MPa","L.1.2.3"))
-                                resultados_els_apoios.append(dict(lado=lado,pre=els_apoios[lado][0],pos=els_apoios[lado][1],**tensoes))
+            checks_servico, resultados_els_apoios, falhas_servico = conferir_els_apoios(caso,r,apoios,els_apoios)
+            checks.extend(checks_servico)
+            faltas.extend(falhas_servico)
             checks.extend(checks_internos)
             verificadas = []
             trechos_criticos = []

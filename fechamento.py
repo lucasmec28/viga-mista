@@ -4,7 +4,7 @@ import re
 
 from calculo import E, ValorCalculado, racional
 from materiais import validar_fy_armadura
-from fases import ES_ARMADURA, secao_fissurada
+from fases import ES_ARMADURA, secao_fissurada, pinos_apoio, tracao_armadura
 
 COMPLETA = "Fechamento • exigir interação completa"
 ESTUDO = "Estudo • avaliar interação parcial"
@@ -90,6 +90,39 @@ def tensoes_elasticas_apoio(c, apoio, m_pre, m_pos, es=None):
     sd=1e6*(m_pre*(p.yc-p.d)/p.inercia+m_pos*(y-p.d)/i)
     sr=1e6*ns*m_pos*(y-yr)/i if yr is not None else None
     return dict(inferior=s0,superior=sd,armadura=sr,ix_mm4=i,y_mm=y)
+
+def conferir_els_apoios(c, secao, apoios, momentos):
+    """O ELS usa a seção e os incrementos de serviço, sem recorrer ao MRd ou ao Mcr."""
+    checks, resultados, faltas = [], [], []
+    for lado, (pre, pos) in momentos.items():
+        entrada = apoios[lado]
+        detalhe = {}
+        try:
+            c.perfil.validar()
+            if "mista" in entrada:
+                m = entrada["mista"]
+                if any(m.get(k) is None for k in ("area","fys","cobr_eixo")):
+                    raise ValueError("Informe a área, o aço e a posição da armadura ancorada.")
+                if not secao or not secao.get("q") or not secao.get("posicoes"):
+                    raise ValueError("Confira os conectores para verificar a interação no apoio.")
+                ts = tracao_armadura(m["area"],m["fys"])
+                n, exigidos = pinos_apoio(c,secao,lado,ts)
+                detalhe = dict(area=m["area"],cobr_eixo=m["cobr_eixo"],pinos=n,exigidos=exigidos)
+            elif "aco" not in entrada and "falha_local" not in entrada:
+                raise ValueError("Defina a seção resistente no apoio.")
+            tensoes = tensoes_elasticas_apoio(c,detalhe,pre,pos)
+        except ValueError as erro:
+            faltas.append(f"ELS apoio {lado} • {erro}")
+            continue
+        for mesa in ("inferior","superior"):
+            checks.append((f"Tensão de serviço • mesa {mesa} • apoio {lado}",
+                           abs(tensoes[mesa]),c.fy,"MPa","L.1.2.3"))
+        if tensoes["armadura"] is not None:
+            checks.append((f"Tensão de serviço • armadura • apoio {lado}",
+                           abs(tensoes["armadura"]),entrada["mista"]["fys"],"MPa","L.1.2.3"))
+        resultados.append(dict(lado=lado,pre=pre,pos=pos,**tensoes))
+    return checks, resultados, faltas
+
 
 def calcular_laco(qrd_max, n, area, fy, abaixo, altura, diametro, hf):
     """Laço crítico de borda, com abscissa vertical até a face superior da barra.
