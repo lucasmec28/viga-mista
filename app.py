@@ -17,7 +17,7 @@ from fases import sensibilidade_laminado
 from interface_fases import BIAP, FIXA, apoio, concretagem, entrada, momento, resultados_apoio, orientar_apoios
 from intervalos import intervalos_finais
 from arquivos import VERSAO, FORMATO, serializar_caso, FATOR_KGF, FATORES_KGF, Formulario, ImportacaoInvalida, ler_caso, modo_importacao
-from arquivos import CAMPOS_PERFIL, ESPESSURA_MBP, FASES_ELS, VAO
+from arquivos import CAMPOS_PERFIL, ESPESSURA_MBP, FASES_ELS, VAO, PASSO_TRANSVERSAL, GRUPO
 from rastreio import assinatura, origem_json, assinatura_flecha, confirmacao_valida
 from diagramas import MODELO as MODELO_CSV
 from servico import limite_flecha, selecionar_diagramas, confirmar_diagramas, mostrar_inercias
@@ -516,11 +516,10 @@ def exibir(form):
         with b:
             st.subheader("Distribuição ao longo da viga")
             grupo = form.selectbox("Pinos por estação transversal",[1,2,3])
-            eixo_transv = "Espaçamento transversal eixo a eixo (mm)"
-            if form.alternar_cota(eixo_transv, grupo > 1, "Pinos por estação transversal",
-                                  "Steel deck", "Nervuras em relação à viga"):
-                st.info("Espaçamento transversal recuperado. Confira a distribuição do grupo de pinos.")
-            afast = campo(eixo_transv,80,1) if grupo > 1 else 0.0
+            recuperado = form.alternar_cota(PASSO_TRANSVERSAL, grupo > 1, *GRUPO)
+            afast = campo(PASSO_TRANSVERSAL,80,1) if grupo > 1 else 0.0
+            if recuperado:
+                st.info(f"Espaçamento transversal recuperado para {grupo} pinos • {numero(afast)} mm. Confira a distribuição.")
             sobre = grupo == 1 and form.checkbox("Pino alinhado diretamente sobre a alma",value=False)
             folgas_solda = None
             conferir_solda = False
@@ -824,6 +823,13 @@ def exibir(form):
                 with st.expander("Inversão de momento na operação", expanded=False):
                     reversao = form.selectbox("A envoltória tem momento negativo interno?",
                         ["Não conferido","Não","Sim, pendente","Sim, verificado à parte"],key="final/neg_interno/status")
+                    retomados = [k for k, visivel in (
+                        ("final/biap/zero_e", reversao.startswith("Sim")),
+                        ("final/biap/zero_d", reversao.startswith("Sim")),
+                        ("final/neg_interno/prova", reversao == "Sim, verificado à parte"))
+                        if form.alternar_cota(k, visivel, VAO)]
+                    if retomados:
+                        st.info("Rascunho da inversão recuperado para este vão. Confira os zeros e a referência do caso atual.")
                     if reversao.startswith("Sim"):
                         st.caption("A largura da laje mantém L/8 do vão. Para contar os studs e avaliar a interação, informe os zeros da região positiva do caso principal.")
                         ze = entrada(form,"Zero esquerdo da região positiva (mm)","final/biap/zero_e")

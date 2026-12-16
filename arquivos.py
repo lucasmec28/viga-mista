@@ -8,11 +8,13 @@ from catalogos import BITOLAS, DECKS, MODOS_BF, PINOS
 from interacao import ler_regioes, normalizar_lote, leituras_lote
 from rastreio import META_IMPORTACAO, assinatura
 
-VERSAO = "0.8.20"
+VERSAO = "0.8.21"
 FORMATO = "lro.viga-mista/1"
 LIMITE = 8_000_000
 VINCULO = "Vínculos da viga na fase final"
 VAO = "Vão da viga entre eixos de apoio (mm)"
+PASSO_TRANSVERSAL = "Espaçamento transversal eixo a eixo (mm)"
+GRUPO = ("Pinos por estação transversal", "Steel deck", "Nervuras em relação à viga")
 FLECHA = "Conferir flecha relativa obtida no Robot"
 LIMITE_MM = "Limite aplicável à flecha verificada (mm)"
 CAMPOS_LIMITE = ("flecha/criterio", "flecha/divisor", LIMITE_MM)
@@ -384,13 +386,20 @@ class Formulario:
             self.iniciais = {**self.iniciais, **dados}
             sessao.setdefault(f"momentos/{self.revisao}", {}).update(momentos)
             return True
-        dados = {k: sessao.get(self._chave(k), anterior[k]) for k in campos if k in anterior}
+        dados = {k: sessao.get(self._chave(k, origem=anterior), anterior[k]) for k in campos if k in anterior}
         momentos = self._retirar_momentos(selecionar) if selecionar else {}
         if dados or momentos:
             memoria[bloco] = dados, momentos
         return False
 
     def alternar_cota(self, campo, ativo, *contexto):
+        anterior = self.st.session_state.get("ultimo_formulario", {})
+        if ativo and campo in anterior:
+            # Uma edição do vão não deve consumir uma medida que continua visível.
+            if campo != PASSO_TRANSVERSAL or all(anterior.get(k) == self.valores.get(k) for k in GRUPO):
+                return False
+            # A medida muda de grupo mesmo quando o campo não sai da tela.
+            self.alternar_entradas(campo, False, campos=(campo,), contexto=contexto)
         return self.alternar_entradas(campo, ativo, campos=(campo,), contexto=contexto)
 
     def preparar_deck(self, deck):
@@ -535,8 +544,11 @@ class Formulario:
         sessao[base+"/revisao"] = sessao.get(base+"/revisao", 0)+1
         return volta
 
-    def _chave(self, campo, vinculo=None, *, deck=None):
+    def _chave(self, campo, vinculo=None, *, deck=None, origem=None):
         chave = f"vm/{self.revisao}/{campo}"
+        if campo == PASSO_TRANSVERSAL:
+            dados = self.valores if origem is None else origem
+            chave += "/" + assinatura([dados.get(k) for k in GRUPO])
         if campo in CAMPOS_DECK:
             chave += "/" + (deck or self.valores["Steel deck"])
         if campo in (*CAMPOS_LIMITE, FLECHA, "flecha/parcela", "método_flecha", "final/ref_mra", "final/sem_secoes_criticas",
