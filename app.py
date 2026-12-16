@@ -75,6 +75,12 @@ def validar_importacao(form):
             # Até 0.8.11 a borda deixava de gerar campos quando alcançava a vizinha.
             # Não transportar o cálculo d-d de uma viga interna para uma borda.
             f = form.valores
+            # Até 0.8.19 a biapoiada com seções apenas no lote não exibia
+            # a confirmação do caso principal. Nunca restaurar o aceite.
+            if (f.get("Há cargas concentradas em seções intermediárias") and
+                    f.get("Número de seções críticas adicionais") == 0 and
+                    "final/sem_secoes_criticas" not in form.iniciais):
+                diferencas.discard("final/sem_secoes_criticas")
             novas_bordas = [lado for lado in ("esquerdo", "direito")
                             if f.get("lado"+lado) == "Viga vizinha e borda"
                             and f[f"Eixo até a borda • {lado} (mm)"] >= f[f"Eixo a eixo até a viga • {lado} (mm)"]]
@@ -917,14 +923,15 @@ def exibir(form):
                 st.caption("Inclua as cargas concentradas dos dois lados da região positiva, inclusive no pico. "
                            "Se houver cargas somente no lote, informe zero seções no caso principal e preencha o CSV do lote."
                            if fixa else "Inclua as seções de carga concentrada da região positiva em ambos os lados. "
-                           "Se a carga estiver exatamente na seção de M máximo, ela já está coberta pela verificação principal.")
+                           "Se a força estiver no pico, informe sua posição e momento. Se houver cargas apenas no lote, "
+                           "use zero seções adicionais, preencha o CSV do lote e confirme a ausência no caso principal.")
             # A declaração não depende de completar M, do cálculo de Ma,Rd ou de restarem
             # seções adicionais depois de separar a força que coincide com o pico.
             cargas_principais = qtd > 0
             conflito_cargas = conflito_cargas_l1(apoios, cargas_principais)
             if conflito_cargas:
                 st.error(conflito_cargas)
-            apenas_lote = fixa and crit and not cargas_principais
+            apenas_lote = crit and not cargas_principais
             lote_criticas = ""
             chave_secoes, texto_secoes, guardado = form.alternar_secoes_lote(crit, lote_elu, criticas_importadas)
             if guardado:
