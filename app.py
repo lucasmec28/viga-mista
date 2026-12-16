@@ -12,7 +12,7 @@ from materiais import ARMADURAS, BOLETIM_HARD, campos_ec, verificar_pino, classe
 from equilibrio import conferir_equilibrio, conflito_cargas_l1
 from envoltoria import AJUDA as AJUDA_ENV, ESCOPO as ESCOPO_ENV, MODELO as MODELO_ENV, ler_tensoes, envoltoria_positiva
 from cargas_area import ACAO_AREA, faixa_mm, preparar_cargas
-from interface_fases import OBRA_ZERADA, conferir_pre_cura, falha_apoio_isolado
+from interface_fases import OBRA_ZERADA, conferir_pre_cura, falha_apoio_isolado, falhas_apoio_pendente
 from fases import sensibilidade_laminado, CONTINUA, EXTERNO, CRITICO
 from interface_fases import BIAP, FIXA, apoio, concretagem, entrada, momento, resultados_apoio, orientar_apoios
 from intervalos import intervalos_finais
@@ -1404,6 +1404,7 @@ def exibir(form):
                 aco_apoio = entrada_apoio.get("aco") or {}
                 mista = "mista" in entrada_apoio
                 if mista and secao is None:
+                    mistos_parciais.extend(falhas_apoio_pendente(caso,None,nome,lado,entrada_apoio))
                     continue
                 if not (mista or aco_apoio or entrada_apoio.get("falha_local")):
                     continue
@@ -1416,8 +1417,8 @@ def exibir(form):
                         leituras=leituras_principais,cargas_concentradas=cargas_principais,internos=detalhes_internos)
                 except ValueError as erro:
                     pendentes.append(str(erro))
-                    if falha := falha_apoio_isolado(caso,nome,entrada_apoio):
-                        negativos_parciais.append(falha)
+                    falhas = falhas_apoio_pendente(caso,secao,nome,lado,entrada_apoio)
+                    (mistos_parciais if mista else negativos_parciais).extend(falhas)
                 else:
                     (mistos_parciais if mista else negativos_parciais).extend(linhas)
                     if detalhe:
@@ -1648,8 +1649,7 @@ def exibir(form):
                         leituras=leituras_principais,cargas_concentradas=cargas_principais,internos=detalhes_internos)
                 except ValueError as erro:
                     faltas.append(str(erro))
-                    if falha := falha_apoio_isolado(caso,nome,negativas):
-                        checks.append(falha)
+                    checks.extend(falhas_apoio_pendente(caso,r,nome,lado,negativas))
                 else:
                     checks.extend(verificacoes)
                     if detalhe:

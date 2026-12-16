@@ -9,6 +9,7 @@ from equilibrio import conflito_cargas_l1, teto_cb_obra
 from fases import (CENTRAL, CENTRO, CONTINUA, CRITICO, DIST_MCR, DIST_SIMPL, EXTERNO, GERAL,
                    METODOS, TOPO, TRACIONADA, UNIFORME, cdist_l1, limite_fla, limites_locais, negativo_misto, resistencia_aco)
 
+from fases import tracao_armadura, pinos_apoio, secao_negativa
 from materiais import classe_armadura
 
 BIAP = "Biapoiada"
@@ -720,6 +721,34 @@ def falha_apoio_isolado(c,nome,entrada):
     if dados.get("metodo") == TRACIONADA:
         msd = max(msd, -dados["m1"])
     return _falha_local(None,None,c.perfil,nome,c.fy,msd,entrada["titulo"])
+
+
+def falhas_apoio_pendente(c, r, nome, lado, entrada):
+    """Recupera apenas reprovações demonstráveis, sem supor uma contenção ou um Mcr."""
+    if "mista" not in entrada:
+        falha = falha_apoio_isolado(c,nome,entrada)
+        return [falha] if falha else []
+    falhas = []
+    dados = entrada["mista"]
+    area, fys, eixo = (dados.get(k) for k in ("area","fys","cobr_eixo"))
+    if area is None or fys is None or not entrada.get("msd"):
+        return []
+    try:
+        ts = tracao_armadura(area,fys)
+        if r and r.get("q") and r.get("posicoes") is not None:
+            n, exigidos = pinos_apoio(c,r,lado,ts)
+            if n < exigidos:
+                falhas.append(("Interação completa • apoio "+lado,exigidos,n,"un.","L.2.4.2 / L.4.3"))
+        if eixo is not None:
+            local, _, _ = secao_negativa(c,nome,area,fys,eixo)
+            if entrada["msd"] > local["msec"]+1e-9:
+                falhas.append((entrada["titulo"]+" • teto da seção mista (estabilidade pendente)",
+                               entrada["msd"],local["msec"],"kN·m","L.2.4 / L.2.5"))
+    except ValueError:
+        # A entrada principal já exige a correção dos dados do apoio.
+        # Uma falha de interação já demonstrada continua válida.
+        pass
+    return falhas
 
 
 def resultados_apoio(c,r,nome,lado,entrada,apoios=None,unid="kN·m",conv=1.,*,leituras=(),

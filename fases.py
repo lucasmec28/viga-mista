@@ -430,16 +430,33 @@ def secao_fissurada(c, area, cobr_eixo, es=ES_ARMADURA):
     return dict(es=es, area_equiv=area_eq, eixo_armadura=yr, y_neg=y, ineg=ix)
 
 
-def negativo_misto(c, r, nome, lado, area, fys, cobr_eixo, metodo, *, cdist=None, mcr=None):
+def tracao_armadura(area, fys):
+    positivo(area,"área efetiva e ancorada")
+    validar_fy_armadura(fys)
+    return ValorCalculado(racional(area)*racional(fys)/(racional(1.15)*1000))
+
+
+def pinos_apoio(c, r, lado, ts_kn):
+    """O trecho entre o apoio e o zero adjacente independe da estabilidade."""
+    if lado == "esquerdo":
+        ini, fim = 0, c.nulo_esq
+    elif lado == "direito":
+        ini, fim = c.fim_positivo, c.vao
+    else:
+        raise ValueError("Apoio inválido.")
+    n = c.pinos_linha*sum(ini+1e-7 < x < fim-1e-7 for x in r["posicoes"])
+    return n, minimo_inteiro(ts_kn,r["q"])
+
+
+def secao_negativa(c, nome, area, fys, cobr_eixo):
     """L.2.4/L.2.5. Perfil duplamente simétrico, LNP dentro da alma plana."""
     validar_fy_perfil(c.fy)
     p = c.perfil
     p.validar()
     zx, _, _, _ = propriedades(p, nome)
     secao = secao_fissurada(c, area, cobr_eixo)
-    validar_fy_armadura(fys)
     fyd = c.fy/GA
-    ts_kn = ValorCalculado(racional(area)*racional(fys)/(racional(1.15)*1000))
+    ts_kn = tracao_armadura(area, fys)
     ts = ts_kn*1000
     # L.2.4.1. Em hp, o deslocamento da LNP depende da armadura de tração.
     # Conservar as frações até verificar a posição da LNP e a compacidade.
@@ -456,8 +473,15 @@ def negativo_misto(c, r, nome, lado, area, fys, cobr_eixo, metodo, *, cdist=None
     mcar_exato = (racional(c.fy)*(_zx_simetrico(p, nome)-racional(p.tw)*uk**2)
                   + racional(area)*racional(fys)*braco_k)/1_000_000
     mcar = float(mcar_exato)
-    dados = dict(metodo=metodo, area=area, fys=fys, cobr_eixo=cobr_eixo, zx=zx, ts=ts_kn,
+    dados = dict(area=area, fys=fys, cobr_eixo=cobr_eixo, zx=zx, ts=ts_kn,
                  desloc=desloc, desloc_k=desloc_k, hp=hp, braco=braco, msec=msec, mcar=mcar)
+    return dados, secao, mcar_exato
+
+
+def negativo_misto(c, r, nome, lado, area, fys, cobr_eixo, metodo, *, cdist=None, mcr=None):
+    """Acrescenta a estabilidade com distorção ao limite da seção mista."""
+    dados, secao, mcar_exato = secao_negativa(c,nome,area,fys,cobr_eixo)
+    p = c.perfil
     if metodo == DIST_SIMPL:
         positivo(cdist,"Cdist da tabela aplicável ao diagrama")
         if not 1 <= cdist <= 2:
@@ -476,12 +500,6 @@ def negativo_misto(c, r, nome, lado, area, fys, cobr_eixo, metodo, *, cdist=None
     else:
         raise ValueError("Informe o método de estabilidade da seção mista negativa.")
     chi = 1 if lam <= .4 else (.658**(lam**2) if lam<=1.5 else .877/lam**2)
-    if lado == "esquerdo":
-        ini, fim = 0, c.nulo_esq
-    elif lado == "direito":
-        ini, fim = c.fim_positivo, c.vao
-    else:
-        raise ValueError("Apoio inválido.")
-    n = c.pinos_linha*sum(ini+1e-7 < x < fim-1e-7 for x in r["posicoes"])
-    return dict(**dados, **secao, lam=lam, chi=chi, mrd=chi*msec, pinos=n,
-                exigidos=minimo_inteiro(ts_kn,r["q"]))
+    n, exigidos = pinos_apoio(c,r,lado,dados["ts"])
+    return dict(**dados, **secao, metodo=metodo, lam=lam, chi=chi, mrd=chi*dados["msec"],
+                pinos=n, exigidos=exigidos)
