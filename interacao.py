@@ -252,22 +252,45 @@ def registrar_secao(posicoes, x):
     posicoes.insert(i, x)
 
 
-def separar_secoes(entradas, pico, maximo):
-    """Separa a seção do pico já verificada, sem ocultar duplicações ou conflitos."""
-    posicoes, adicionais = [], []
+def _ambiguas(leituras):
+    """Não escolher o primeiro momento em caso de conflito na mesma abscissa."""
+    pontos = sorted(set(leituras))
+    excluir = set()
+    for (x, m), (y, n) in zip(pontos, pontos[1:]):
+        if y - x <= TOL:
+            excluir.update((x, y))
+    return excluir
+
+
+def separar_secoes(entradas, pico, maximo, *, pendencias=None):
+    """No diagnóstico parcial conserva seções independentes. Por padrão rejeita erros."""
+    posicoes, adicionais, leituras = [], [], []
     coincide = False
     for x, m in entradas:
-        registrar_secao(posicoes, x)
+        leituras.append((x, m))
+        try:
+            registrar_secao(posicoes, x)
+        except ValueError as erro:
+            if pendencias is None:
+                raise
+            pendencias.append(str(erro))
+            continue
         if pico is not None and abs(x-pico) <= TOL and maximo is not None:
             if abs(m-maximo) > 1e-6 or (m == 0) != (maximo == 0):
-                raise ValueError("O momento na seção coincidente precisa ser igual ao do pico.")
+                msg = "O momento na seção coincidente precisa ser igual ao do pico."
+                if pendencias is None:
+                    raise ValueError(msg)
+                pendencias.append(msg)
+                continue
             coincide = True
         else:
             adicionais.append((x, m))
-    return adicionais, coincide
+    excluir = _ambiguas(leituras)
+    return [(x,m) for x,m in adicionais if x not in excluir], coincide and not any(
+        abs(x-pico) <= TOL for x in excluir)
 
 
-def _ler_secao_lote(numero, row, mapa, vistas, pendencias):
+def _ler_secao_lote(numero, row, mapa, vistas, pendencias, leituras):
     if len(row)!=4:
         raise ValueError(f"Linha {numero}: use quatro colunas, até 3.000 seções.")
     comb=row[0].strip()
@@ -290,6 +313,7 @@ def _ler_secao_lote(numero, row, mapa, vistas, pendencias):
         raise ValueError(f"Linha {numero} • {comb} • confira a posição coincidente com um limite da região.")
     if abs(x-pico)<=TOL and msd != 0 and abs(msd-m)>1e-6:
         raise ValueError(f"Linha {numero} • {comb} • O momento na seção coincidente precisa ser igual ao do pico.")
+    leituras[k].append((x, msd))
     try:
         registrar_secao(vistas[k], x)
     except ValueError as erro:
@@ -312,9 +336,10 @@ def leituras_lote(regioes, conteudo, *, pendencias=None):
         mapa[chave] = limites if mapa.get(chave, limites) == limites else None
     res=[]
     vistas=defaultdict(list)
+    leituras=defaultdict(list)
     for numero, row in linhas_diagnosticadas(leitor, pendencias):
         try:
-            item = _ler_secao_lote(numero, row, mapa, vistas, pendencias)
+            item = _ler_secao_lote(numero, row, mapa, vistas, pendencias, leituras)
         except ValueError as erro:
             avisar_linha(erro, pendencias)
         else:
@@ -322,7 +347,8 @@ def leituras_lote(regioes, conteudo, *, pendencias=None):
                 res.append(item)
     if not vistas and not pendencias:
         raise ValueError("Nenhuma seção crítica do lote foi informada.")
-    return res
+    excluir = {chave: _ambiguas(pontos) for chave,pontos in leituras.items()}
+    return [s for s in res if s["secao_mm"] not in excluir[s["combinacao"],s["pico_mm"]]]
 
 
 def criticas_lote(caso, regioes, conteudo, mra):

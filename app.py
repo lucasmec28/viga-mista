@@ -920,13 +920,15 @@ def exibir(form):
                         x = campo(f"Seção {j+1} • x desde o apoio esquerdo (mm)",vao/4,0.01)
                         m = form.momento(f"Seção {j+1} • momento da mesma combinação ({unid})", f"mcrit{j}", unid, conv, padrao=80., minimo=0., casas=2)
                         criticas.append((x,m))
-                try:
-                    criticas, coincide_pico = separar_secoes(criticas, xmax, msd)
-                except ValueError as erro:
-                    erro_secoes = str(erro)
-                    faltas.append("Seções críticas • "+erro_secoes)
-                    st.error(erro_secoes)
-                    criticas = []
+                erros_leitura = []
+                criticas, coincide_pico = separar_secoes(criticas, xmax, msd, pendencias=erros_leitura)
+                if erros_leitura:
+                    erro_secoes = True
+                    for mensagem in dict.fromkeys(erros_leitura):
+                        faltas.append("Seções críticas • "+mensagem)
+                        st.error(mensagem)
+                    st.caption("Diagnóstico parcial. Confira as posições repetidas e os momentos. "
+                               "As demais seções continuam em verificação.")
                 if coincide_pico:
                     st.caption("A carga coincide com o máximo positivo. A contagem de pinos até o pico já cobre essa seção.")
                 leituras_principais = criticas.copy()
