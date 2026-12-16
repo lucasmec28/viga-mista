@@ -65,18 +65,20 @@ def _meias_larguras(c):
     return ((c.fundo_livre or c.bf_nervura)/2, (c.topo_livre or c.bf_nervura)/2)
 
 
-def secao(c,largura_definida=True):
+def secao(c,largura_definida=True,bordas_mm=(None,None)):
+    """Recorte da laje física. Uma borda desconhecida não coincide com o limite de flexão."""
     p=c.perfil
     fig=Figure(figsize=(8.5,4.1),layout="constrained")
     ax,dados=fig.subplots(1,2,gridspec_kw={"width_ratios":[3.4,1]})
     hf,topo=c.hf,c.altura_laje
     # Recorte em escala junto à viga. A largura efetiva integral é cotada no quadro.
     largura_aco=max(p.bf,p.bi)
-    janela=max(largura_aco*.9,p.d*.70)
+    janela=max(largura_aco*.9,p.d*.70,*(min(v,p.d*1.1) for v in bordas_mm if v is not None))
     limite=c.base_largura/8 if largura_definida else janela
     be=min(limite,c.largura_esq)
     bd=min(limite,c.largura_dir)
-    xe,xd=-min(be,janela),min(bd,janela)
+    fis_e,fis_d=(janela if v is None else min(v,janela) for v in bordas_mm)
+    xe,xd=-fis_e,fis_d
     ax.set_aspect("equal")
     ax.axis("off")
     dados.axis("off")
@@ -95,6 +97,14 @@ def secao(c,largura_definida=True):
         ax.add_patch(Rectangle((xe,0),xd-xe,hf,facecolor="#e9efeb",edgecolor=TRACO,lw=1))
     # A posição real dentro da mesa e a geometria da cabeça dependem do detalhe de montagem.
     _pinos(ax,c,_eixos(c))
+    if largura_definida and be+bd>0:
+        ax.plot([-min(fis_e,be),min(fis_d,bd)],[topo,topo],color="#0063b1",lw=3,solid_capstyle="butt")
+    for x,dist in zip((xe,xd),bordas_mm):
+        if dist is not None and dist <= janela:
+            ax.plot([x,x],[hf if c.paralelo else 0,topo],color=TRACO,lw=1.6)
+        else:
+            # A extremidade do recorte é apenas uma continuação da laje.
+            ax.plot([x,x],[hf if c.paralelo else 0,topo],color="white",lw=2)
     folga=max(p.d,topo)*.12
     xl=min(xe,-largura_aco/2)-folga*.55
     xr=max(xd,largura_aco/2)+folga*.55
@@ -111,8 +121,10 @@ def secao(c,largura_definida=True):
     ax.set_xlim(min(xl-folga*2.1,-xstud),max(xr+folga*2.1,xstud+folga*2.2))
     ax.set_ylim(-p.d*1.08,max(topo,c.altura_pino)+folga)
     dados.text(.0,.96,"SEÇÃO TRANSVERSAL",fontsize=10,weight="bold",color=ACO,va="top")
+    cotas=" / ".join(n(v)+" mm" if v is not None else "sem cota" for v in bordas_mm)
     for j,(tit,val) in enumerate([
-        ("Largura efetiva E + D",f"{n(be)} + {n(bd)} mm" if largura_definida else "Aguardando pontos de M = 0"),
+        ("Eixo à borda física E / D",cotas),
+        ("Faixa efetiva E + D · azul",f"{n(be)} + {n(bd)} mm" if largura_definida else "Aguardando pontos de M = 0"),
         ("Mesas b × t (sup. / inf.)",f"{n(p.bf)} × {n(p.tf)} / {n(p.bi)} × {n(p.ti)} mm"),
         ("Alma · espessura",f"{n(p.tw)} mm"),
         ("Laje / nervura / capa",f"{n(topo)} / {n(hf)} / {n(topo-hf)} mm"),
@@ -120,10 +132,10 @@ def secao(c,largura_definida=True):
         ("Largura da nervura bF",f"{decimal_br(c.bf_nervura,1)} mm"),
         ("Projeção / cobrimento",f"{n(c.altura_pino-hf)} / {n(topo-c.altura_pino)} mm"),
         ("Nervuras em relação à viga","Paralelas" if c.paralelo else "Perpendiculares")]):
-        y=.86-j*.11
+        y=.86-j*.098
         dados.text(0,y,tit,fontsize=8,color="#536970")
         dados.text(0,y-.052,val,fontsize=9,color=TEXTO)
-    fig.text(.02,-.012,"Cotas em mm. H = laje total · hF = nervura · tc = capa · stud = altura após a solda.",size=8,color=TEXTO)
+    fig.text(.02,-.012,"Recorte em mm. Laterais abertas indicam continuidade. H = laje total · hF = nervura · tc = capa · stud = altura soldada.",size=8,color=TEXTO)
     return png(fig)
 
 

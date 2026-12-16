@@ -14,6 +14,7 @@ from itertools import combinations
 from math import isfinite, sqrt
 
 from calculo import estacoes_automaticas
+from interacao import aviso_zero_interno
 from fases import (CENTRAL, CENTRO, DIST_SIMPL, TOPO, TRACIONADA, UNIFORME,
                    PosicaoL1Incompativel, cb_uniforme_l1, cdist_l1)
 
@@ -569,9 +570,22 @@ def conferir_equilibrio(caso, apoios=None, criticas=(), internos=(), *, conv=1.,
         mensagem = (mensagem+" "+_avisar_aumento(aumentos[0])).strip()
         if len(aumentos) > 1:
             mensagem += f" Total de trechos incompatíveis com 5.4.2.4 a: {len(aumentos)}."
+    pico_nulo = (caso.largura_por_vao and caso.nulo_esq == 0 and caso.fim_positivo == caso.vao
+                 and caso.msd == 0 and v is not None and v > 0)
+    if pico_nulo:
+        mensagem = ("Momento positivo máximo nulo e |VSd| maior que zero na biapoiada. "
+                    "Sem inversão, M é nulo em todo o vão e dM/dx = V exige V nulo. "
+                    "Um binário com salto de momento também contradiz esse diagrama. "
+                    "Confira a combinação, a precisão dos esforços e os limites da região positiva. "
+                    + mensagem).strip()
+    # Um binário pode justificar um salto, mas não valida a contagem além de um zero.
+    zeros = [x for local,x,m in leituras if local == "Seção crítica" and m == 0]
+    if zeros:
+        mensagem = (aviso_zero_interno(zeros[0])+" "+mensagem).strip()
+    bloqueia = pico_nulo or bool(zeros) or (bool(mensagem) and uniforme)
     secante = max(t["v_min_kN"] for t in trechos)
     return dict(v_informado_kN=v, v_min_kN=max(secante, diagrama["v_min_kN"] if diagrama else 0.),
-                v_secante_kN=secante, diagrama=diagrama, bloqueia=bool(mensagem) and uniforme,
+                v_secante_kN=secante, diagrama=diagrama, bloqueia=bloqueia,
                 tolerancia_v_kN=passo/2, critico=critico, pontos=[dict(x_mm=x, m_kNm=m) for x,m in pontos],
                 trechos=trechos, aumentos_cortante=aumentos, cargas_concentradas=bool(cargas_concentradas),
-                exige_justificativa=bool(mensagem) and not uniforme, mensagem=mensagem)
+                exige_justificativa=bool(mensagem) and not bloqueia, mensagem=mensagem)

@@ -317,6 +317,10 @@ def desenvolvimento(c,r,checks,meta):
     pos=meta.get("posição_stud") or {}
     if not c.paralelo and pos.get("w") is not None:
         v.update(b_mh=pos["w"],e_s=pos["eixo"])
+        if desvios := meta.get("desvios_estacoes_mm"):
+            x = r["posicoes"][desvios.index(max(desvios))]
+            nota(f"Para a abertura constante em hF/2, o maior desvio em módulo da lista é {coordenada(v['e_s'])} mm "
+                 f"em x = {coordenada(x)} mm. Esse detalhe fornece as folgas extremas nos dois sentidos.")
         nota("A folga é medida da borda do fuste à parede da nervura na metade da altura. Para a interação, adota-se o menor valor dos dois sentidos.")
         esq,direita=folgas_pino(v["b_mh"],v["d_s"],v["e_s"])
         eq("e_E","(b_mh-d_s)/2+e_s","mm",resultado_exato=esq)
@@ -344,7 +348,7 @@ def desenvolvimento(c,r,checks,meta):
     if c.estacoes_reais:
         nota("As estações seguem as posições de projeto informadas. Os intervalos são medidos entre estações consecutivas.")
     else:
-        nota(f"Estações em xᵢ = x₁ + i · s, com i iniciando em zero e xᵢ < L. Primeiro centro em {coordenada(c.primeira)} mm, passo de {coordenada(c.passo)} mm e seção de momento máximo em {coordenada(c.x_max)} mm.")
+        nota(f"Estações em xᵢ = x₁ + (i − 1) · s, com i iniciando em 1 e xᵢ < L. Primeiro centro em {coordenada(c.primeira)} mm, passo de {coordenada(c.passo)} mm e seção de momento máximo em {coordenada(c.x_max)} mm.")
     v["N_E"]=r["ne"]//c.pinos_linha
     v["N_D"]=r["nd"]//c.pinos_linha
     v["N_fora"]=len(r["posicoes"])-v["N_E"]-v["N_D"]

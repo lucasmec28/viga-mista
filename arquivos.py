@@ -7,7 +7,7 @@ from fechamento import ESTUDO, MODO
 from catalogos import BITOLAS, DECKS, MODOS_BF, PINOS
 from rastreio import META_IMPORTACAO
 
-VERSAO = "0.8.11"
+VERSAO = "0.8.12"
 FORMATO = "lro.viga-mista/1"
 LIMITE = 8_000_000
 VINCULO = "Vínculos da viga na fase final"
@@ -20,6 +20,17 @@ FATORES_KGF = (10.0, 9.80665)
 CAMPOS_PERFIL = ("Altura d (mm)", "Largura da mesa inferior (mm)", "Largura da mesa superior (mm)",
                  "Espessura da mesa inferior (mm)", "Espessura da mesa superior (mm)", "Espessura da alma (mm)")
 FASES_ELS = ("Pré-cura no perfil", "Pós-cura de curta duração", "Pós-cura de longa duração")
+ESPESSURA_MBP = "Espessura nominal da chapa MBP (mm)"
+CAMPOS_DECK = {
+    ESPESSURA_MBP, "Desvio do eixo do stud em relação ao centro da nervura (mm)",
+    "Menor eₘₕ nos dois sentidos de cisalhamento (mm)", "Largura livre da nervura na meia altura (mm)",
+    "solda/mesa", "solda/fundo", "solda/folga",
+}
+CAMPOS_ORIENTACAO = {
+    "posição_pino", "Usar bF como largura livre a meia altura", "Uma estação a cada quantas nervuras?",
+    "A fôrma tem fixações intermediárias adicionais", "Maior intervalo real entre fixações da fôrma (mm)",
+    "Espaçamento longitudinal (mm)", "solda/calcular",
+}
 
 
 def modo_importacao(versao):
@@ -378,17 +389,46 @@ class Formulario:
     def alternar_cota(self, campo, ativo, *contexto):
         return self.alternar_entradas(campo, ativo, campos=(campo,), contexto=contexto)
 
+    def preparar_deck(self, deck):
+        """Só guarda dados do corte e da distribuição. Não recupera aceites de projeto."""
+        sessao = self.st.session_state
+        if sessao.get("conferir_json"):
+            return set()
+        anterior = sessao.get("ultimo_formulario", {})
+        de = anterior.get("Steel deck")
+        memoria = sessao.setdefault(f"entradas/{self.revisao}", {})
+        if de:
+            origem = memoria.setdefault(("deck", de), {})
+            for k, valor in anterior.items():
+                if k in CAMPOS_DECK or k in CAMPOS_ORIENTACAO or k.startswith((
+                        "origem_bF/", "fundo_bF/", "topo_bF/", "bF_manual/", "deck/bF_especial/",
+                        "deck/fundo_livre/", "stud/mh_especial/", "stud/mh_medida/")):
+                    origem[k] = sessao.get(self._chave(k, deck=de), valor)
+        # Os controles ainda visíveis conservam o valor do widget. Só as medidas
+        # específicas do corte e a espessura têm uma chave distinta por modelo.
+        volta = {k: v for k, v in memoria.get(("deck", deck), {}).items()
+                 if k not in anterior or (de != deck and k in CAMPOS_DECK)}
+        self.iniciais = {**self.iniciais, **volta}
+        return set(volta)
+
     def alternar_criticas(self, ativa, fixa):
-        """Somente as posições e os esforços da região positiva do caso principal."""
-        if fixa:
-            campos = ["final/ncrit", *(f"final/crit/{j}/x" for j in range(30))]
-            prefixo = "final/crit/"
-        else:
-            campos = ["Número de seções críticas adicionais",
-                      *(f"Seção {j+1} • x desde o apoio esquerdo (mm)" for j in range(30))]
-            prefixo = "mcrit"
-        return self.alternar_entradas(f"criticas/{self.vinculo}", ativa, campos=campos,
-                                     selecionar=lambda base: base.startswith(prefixo), contexto=(VAO,))
+        campo = "final/ncrit" if fixa else "Número de seções críticas adicionais"
+        return self.alternar_entradas(f"criticas/{self.vinculo}", ativa, campos=(campo,), contexto=(VAO,))
+
+    def linhas_criticas(self, qtd, fixa):
+        """Cada linha retirada guarda a posição e o momento físico, inclusive ao reduzir a zero."""
+        recuperadas = []
+        anterior = self.st.session_state.get("ultimo_formulario", {})
+        for j in range(30):
+            x = f"final/crit/{j}/x" if fixa else f"Seção {j+1} • x desde o apoio esquerdo (mm)"
+            # Uma linha ainda visível não deve receber um rascunho ao editar o vão.
+            if (j < qtd) == (x in anterior):
+                continue
+            m = f"final/crit/{j}/m/" if fixa else f"mcrit{j}"
+            if self.alternar_entradas(f"criticas/{self.vinculo}/{j}", j < qtd, campos=(x,),
+                                      selecionar=lambda base: base == m, contexto=(VAO,)):
+                recuperadas.append(str(j+1))
+        return recuperadas
 
     def alternar_csv_tensoes(self, ativo, inicial):
         """Um CSV por vínculo. Apagar seu conteúdo é diferente de ocultar a opção."""
@@ -444,8 +484,10 @@ class Formulario:
         sessao[base+"/revisao"] = sessao.get(base+"/revisao", 0)+1
         return volta
 
-    def _chave(self, campo, vinculo=None):
+    def _chave(self, campo, vinculo=None, *, deck=None):
         chave = f"vm/{self.revisao}/{campo}"
+        if campo in CAMPOS_DECK:
+            chave += "/" + (deck or self.valores["Steel deck"])
         if campo in (*CAMPOS_LIMITE, FLECHA, "flecha/parcela", "método_flecha", "final/ref_mra", "final/sem_secoes_criticas",
                      "fechamento/els_zeros") or campo.startswith("final/mra/"):
             chave += "/"+(vinculo or self.vinculo or "")

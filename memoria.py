@@ -1,5 +1,6 @@
 """Memória de cálculo em PDF e DOCX a partir dos mesmos resultados do formulário."""
-from decimal import Decimal
+from decimal import Decimal, localcontext
+from hashlib import sha256
 from io import BytesIO
 from math import sqrt, pi
 from xml.sax.saxutils import escape
@@ -50,15 +51,49 @@ def resistencia_fla(valor):
             f"≈ {num(valor,6)} kN·m")
 
 
-def forcas_contagem(fhd, qrd):
-    """Na memória detalhada, só abreviar quando o teto dos valores impressos se conserva."""
+def contagem_pinos(fhd, qrd):
+    """Conserva o teto e permite reproduzir o quociente com os números impressos."""
     n = minimo_inteiro(fhd, qrd)
     f, q = Decimal(str(fhd)), Decimal(str(qrd))
-    for casas in range(2, 7):
-        a, b = round(f, casas), round(q, casas)
-        if b > 0 and minimo_inteiro(a, b) == n:
-            return num(a, casas), num(b, casas)
-    return decimal_br(f), decimal_br(q)
+    with localcontext() as contexto:
+        contexto.prec = 48
+        razao = f/q
+        digitos = 6
+        # Não confundir um valor quase inteiro com um múltiplo exato.
+        while razao != n and round(razao, digitos) in (n-1, n):
+            digitos += 1
+        alvo = round(razao, digitos)
+        for casas in range(2, 17):
+            a, b = round(f, casas), round(q, casas)
+            if b > 0 and round(a/b, digitos) == alvo and minimo_inteiro(a, b) == n and (razao != n or a == n*b):
+                f_txt, q_txt = num(a, casas), num(b, casas)
+                break
+        else:
+            f_txt, q_txt = decimal_br(f), decimal_br(q)
+    valor = f"= {n}" if razao == n else f"≈ {num(alvo, digitos)}"
+    quantidade = "1 pino" if n == 1 else f"{n} pinos"
+    texto = (f"Fhd = {f_txt} kN · QRd = {q_txt} kN por pino · Fhd/QRd {valor}. "
+             f"A interação completa no caso principal exige {quantidade} por trecho antes do agrupamento.")
+    return f_txt, q_txt, texto
+
+
+def forcas_contagem(fhd, qrd):
+    return contagem_pinos(fhd, qrd)[:2]
+
+
+def revisoes_json(caso, consulta):
+    """Resumo dos bytes oferecidos para download, inclusive quando o lote é dividido."""
+    return {nome: sha256(texto.encode("utf-8")).hexdigest()
+            for nome, texto in (("JSON do caso", caso), ("JSON de consulta", consulta))
+            if texto is not None}
+
+
+def lista_estacoes(posicoes, desvios=None):
+    """Abscissas adotadas em ordem crescente, com o desvio da respectiva estação."""
+    if desvios:
+        return [f"{decimal_br(x,0)} ({decimal_br(d,0)})"
+                for x,d in zip(posicoes,desvios,strict=True)]
+    return [decimal_br(x,0) for x in posicoes]
 
 
 def resumo_diagrama(d):
@@ -122,7 +157,7 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
     indice=utilizacao(governante)
     msd,mrd=par(c.msd,r["mrd"])
     vsd,vrd=par(c.vsd,r["vrd"])
-    fhd_txt,qrd_txt=forcas_contagem(r["fhd"],r["q"])
+    fhd_txt,qrd_txt,contagem=contagem_pinos(r["fhd"],r["q"])
     falhas=[l for l in checks if not atende_criterio(l[1],l[2],l[3])]
     pendentes = [*meta.get("pendente", []), *meta.get("verificacoes_externas_pendentes", [])]
     status=situacao(checks, pendentes, ())
@@ -138,8 +173,14 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
               ["Laje e concreto",f"{meta['deck']}  ·  fck = {decimal_br(c.fck)} MPa  ·  Ec = {decimal_br(c.ec)} MPa"],
               ["Conexão",f"{meta['pino']}  ·  fu = {decimal_br(c.fu_pino)} MPa  ·  {r['ne']} + {r['nd']} pinos nos trechos  ·  η = {percentual(r['eta'],1)}%"],
               ["Total instalado",f"{len(r['posicoes'])} estações × {c.pinos_linha} pino(s) por estação = {r['n_total']} pinos instalados."],
+              ["Contagem de pinos",contagem],
               ["Esforços de cálculo",f"MSd = {decimal_br(c.msd)} kN·m em x = {decimal_br(c.x_max)} mm  ·  |VSd| = {decimal_br(c.vsd)} kN"],
               ["Construção","Escorada conforme L.1.1.2 g" if c.escorada else "Aço solicitado antes da cura"]]
+    if c.estacoes_reais:
+        entradas.append(["Distribuição manual","Ver as posições adotadas ao final da memória."])
+    else:
+        entradas.append(["Distribuição automática",f"Primeiro eixo a {decimal_br(c.primeira)} mm do apoio esquerdo. "
+                         f"Passo de {decimal_br(c.passo)} mm até o último eixo antes do apoio direito."])
     especificacao = meta.get("formulario",{}).get("perfil/especificacao","").strip()
     if especificacao:
         entradas.insert(1,["Especificação do aço do perfil",especificacao])
@@ -446,7 +487,7 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
                   f"{t['n']} / {t[chave] if t.get(chave) is not None else '—'}",
                   (f"{t['minimo_estacoes']} × {c.pinos_linha} = {t['minimo_pinos_agrupados']}" if t.get("minimo_estacoes") is not None else "—"),
                   " / ".join(par(t['eta']*100,t['minimo']*100)),
-                  "Atende" if t["atende"] else "Não atende"] for comb,t in linhas_interacao],
+                  ("Rever zeros" if t.get("revisar_zeros") else "Atende") if t["atende"] else "Não atende"] for comb,t in linhas_interacao],
                  [.19,.19,.15,.17,.17,.13]))])
         if c.exige_completa:
             blocos.append(("p","O mínimo teórico é Fhd/QRd arredondado para cima. O arranjo mantém estações inteiras e o QRd atual. "
@@ -579,6 +620,25 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
     blocos.append(("h","Verificações complementares"))
     for v in pendencias:
         blocos.append(("p","• "+v))
+    if c.estacoes_reais:
+        desvios = meta.get("desvios_estacoes_mm")
+        posicoes = lista_estacoes(r["posicoes"], desvios)
+        blocos.extend([("h","Posições das estações informadas"),
+                       ("p","Abscissas em mm desde o apoio esquerdo, em ordem crescente. "
+                        "A numeração inclui todas as estações instaladas, inclusive nos limites dos trechos.")])
+        if desvios:
+            blocos.append(("p",f"Entre parênteses, o módulo do desvio em relação ao centro da nervura, em mm. "
+                           f"O maior desvio, {decimal_br(max(desvios),0)} mm, define as folgas extremas. "
+                           "Usa-se o menor QRd para a interação e o maior para a demanda na armadura."))
+        passo = 5 if desvios else 8
+        for i in range(0,len(posicoes),passo):
+            grupo_x = posicoes[i:i+passo]
+            intervalo = f"{i+1} a {i+len(grupo_x)}" if len(grupo_x)>1 else str(i+1)
+            blocos.append(("p",f"Nº {intervalo}   |   " + " · ".join(grupo_x)))
+    if revisoes := meta.get("revisoes_json"):
+        blocos.append(("h","Conferência dos arquivos JSON"))
+        for nome, resumo in revisoes.items():
+            blocos.extend([("sub",f"{nome} · SHA-256 do arquivo exportado"),("p",resumo)])
     return blocos
 
 

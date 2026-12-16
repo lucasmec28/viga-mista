@@ -318,7 +318,8 @@ def conferir_pre_cura(escorada, campos, momentos, momentos_flecha, els_apoios, d
     for lado,(valor,_) in els_apoios.items():
         if valor:
             pre.append(("apoio "+lado,valor))
-    for valor in (diagramas or {}).get("extremos_pre_cura_kNm",[]):
+    extremos = (diagramas or {}).get("extremos_pre_cura_kNm", [])
+    for valor in extremos:
         if valor:
             pre.append(("CSV da fase de aço",valor))
     motivos = []
@@ -345,13 +346,12 @@ def conferir_pre_cura(escorada, campos, momentos, momentos_flecha, els_apoios, d
     # pode ter como referência uma data posterior à concretagem.
     flecha_pre = None
     if campos.get("flecha/parcela","Total") == "Total" and (momentos_flecha or diagramas is not None):
-        flecha_pre = (any(momentos_flecha[0]) if momentos_flecha else
-                      any(diagramas.get("extremos_pre_cura_kNm",[])))
+        flecha_pre = any(momentos_flecha[0]) if momentos_flecha else any(extremos)
         if tensoes_pre and not flecha_pre:
             motivos.append("As tensões de serviço incluem a pré-cura, mas a flecha total omite essa parcela. "
                            "Confira os incrementos no aço. Se o limite abrange apenas parte do deslocamento, "
                            "selecione a flecha incremental. Ver B.2.4 e B.3.3.")
-    if not escorada and not tensoes_pre:
+    if not escorada:
         origem = []
         if any(elu.values()) or campos.get("obra/vsd") or campos.get("obra/flecha"):
             origem.append("esforços ou deslocamento na obra")
@@ -360,11 +360,6 @@ def conferir_pre_cura(escorada, campos, momentos, momentos_flecha, els_apoios, d
             origem.append(f"carga permanente de construção de {valor} kN/m no conversor auxiliar")
         if flecha_pre:
             origem.append("parcela no aço na flecha total")
-        ausentes = []
-        if momentos and momentos[0] == 0:
-            ausentes.append("tensões de serviço")
-        if flecha_pre is False:
-            ausentes.append("flecha total")
         # Campos de ELU em branco já geram pendência na concretagem. Só
         # confronte a condição declarada com zeros explícitos em cada trecho.
         if (not pre and not campos.get("obra/flecha") and campos.get("obra/vsd") == 0
@@ -373,12 +368,45 @@ def conferir_pre_cura(escorada, campos, momentos, momentos_flecha, els_apoios, d
             motivos.append(OBRA_ZERADA + carga + " Confira os apoios provisórios, as combinações de obra "
                            "e as parcelas de pré-cura no ELS. Corrija os esforços ou a condição construtiva. "
                            "Se mantiver os zeros, justifique-os no modelo de execução. Ver L.1.1.2 g e L.2.3.2.")
-        elif origem and ausentes:
+            return motivos
+
+        # A presença de pré-cura numa região não preenche as outras.
+        # Um momento exclusivamente negativo na obra não indica, por si
+        # só, que haja parcela positiva a conservar no vão.
+        positivo_flecha = flecha_pre and (bool(momentos_flecha) or any(m > 0 for m in extremos))
+        obra_sem_momentos = not any(elu.values()) and (campos.get("obra/vsd") or campos.get("obra/flecha"))
+        verificar_vao = elu["positivo"] or positivo_flecha or (cp_obra_kn_m or 0) > 0 or obra_sem_momentos
+        zero_vao = bool(momentos) and momentos[0] == 0 and verificar_vao
+        ausentes = []
+        if zero_vao:
+            ausentes.append("tensões de serviço")
+        if flecha_pre is False and not tensoes_pre:
+            ausentes.append("flecha total")
+        if origem and ausentes:
+            regiao = " Confira a seção positiva no vão." if zero_vao else ""
             motivos.append("Há " + " e ".join(origem) + ", mas a pré-cura está zerada em "
-                           + " e ".join(ausentes) + ". Inclua as ações mantidas no perfil de aço "
+                           + " e ".join(ausentes) + "." + regiao + " Inclua as ações mantidas no perfil de aço "
                            "ou justifique a ausência, por exemplo por retirada das cargas provisórias. "
                            "Confira o escoramento e a desescora. Use combinações de serviço para ELS. "
                            "Ver L.1.2.3, L.2.3.2 e B.3.3.")
+
+        # O ELS dos apoios é opcional. Quando houver diagrama total da fase
+        # de aço, confira o extremo correspondente, mesmo com sinal positivo.
+        pontas = (diagramas or {}).get("apoios_pre_cura_kNm", {}) if flecha_pre is not None else {}
+        for lado, (valor, _) in els_apoios.items():
+            if valor != 0:
+                continue
+            if lado in pontas:
+                if pontas[lado] == 0:
+                    continue
+                fonte = f"momento no apoio {lado} no CSV da fase de aço"
+            elif elu["negativo"]:
+                fonte = "momento negativo no ELU de obra"
+            else:
+                continue
+            motivos.append(f"Há {fonte}, mas a pré-cura está zerada em tensões de serviço no apoio {lado}. "
+                           "Confira o vínculo provisório e a combinação nessa seção. Inclua a parcela "
+                           "que permanece no aço ou justifique o zero. Ver L.1.2.3 e L.2.3.2.")
     return motivos
 
 

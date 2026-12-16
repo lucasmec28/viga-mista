@@ -654,6 +654,9 @@ def confirmar_diagramas(base, atual, campos, vao, faltas):
                     # O CSV tem momentos lineares por trecho. Seus extremos são as ordenadas de ponta.
                     valores = [m for _, _, mi, mf, _ in fases["aco"] for m in (mi, mf)]
                     resultado["extremos_pre_cura_kNm"] = [min(valores), max(valores)]
+                    # O mínimo pode estar no interior do vão. Guarde também
+                    # as ordenadas em x = 0 e x = L para conferir cada apoio.
+                    resultado["apoios_pre_cura_kNm"] = {"esquerdo": valores[0], "direito": valores[-1]}
                 st.caption("Origem confirmada • " + referencia)
             else:
                 st.caption("CSV pendente de confirmação. O JSON salvará este diagrama sem aprová-lo.")

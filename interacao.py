@@ -88,8 +88,57 @@ def ler_regioes(conteudo, vao):
     return ler_lote(conteudo, vao)[0]
 
 
-def ler_lote(conteudo, vao):
-    """Uma linha por região positiva e combinação; origens em um único tramo."""
+def avisar_linha(erro, pendencias):
+    """Leitura estrita por padrão. A tela pode manter resultados parciais com bloqueio."""
+    if pendencias is None:
+        raise erro
+    if len(pendencias) < 10:
+        pendencias.append(str(erro))
+    elif len(pendencias) == 10:
+        pendencias.append("Há outros erros no CSV. Corrija as linhas indicadas e confira o lote novamente.")
+
+
+def linhas_diagnosticadas(leitor, pendencias):
+    quantidade = 0
+    try:
+        for numero, linha in leitor:
+            if not any(c.strip() for c in linha):
+                continue
+            quantidade += 1
+            if quantidade > 3000:
+                raise ValueError(f"Confira o limite de 3.000 linhas de dados. Linha {numero}.")
+            yield numero, linha
+    except ValueError as erro:
+        # Após aspas mal fechadas não é possível identificar com segurança a linha seguinte.
+        avisar_linha(erro, pendencias)
+
+
+def _regiao(numero, linha, campos, vao):
+    if len(linha) != len(campos):
+        raise ValueError(f"Confira as colunas do cabeçalho. Linha {numero}.")
+    comb=linha[0].strip()
+    if not comb or len(comb)>80 or any(ord(ch)<32 for ch in comb):
+        raise ValueError(f"Identifique a combinação na linha {numero}.")
+    try:
+        e,p,d,m = (float(s.replace(",", ".")) for s in linha[1:5])
+        v = float(linha[5].replace(",", ".")) if len(linha)>5 and linha[5].strip() else None
+    except ValueError as erro:
+        raise ValueError(f"Valor numérico inválido na linha {numero}.") from erro
+    if not all(map(isfinite,(e,p,d,m))) or not (0<=e<p<d<=vao and 0<m<=1e6):
+        raise ValueError(f"Confira zeros, pico, vão e momento positivo (kN·m), linha {numero}.")
+    if min(p-e, d-p) <= TOL:
+        raise ValueError(f"Separe os zeros e o pico em mais de {TOL:g} mm na linha {numero}.")
+    if v is not None:
+        if not isfinite(v) or not 0<=v<=1e9:
+            raise ValueError(f"Use o módulo do cortante máximo em kN na linha {numero}.")
+    flag = linha[6].strip().lower() if len(linha) == 7 else ""
+    if flag not in ("sim", "não", "nao", ""):
+        raise ValueError(f"Na coluna binario use sim ou não. Linha {numero}.")
+    return (comb,e,p,d,m), v, flag == "sim"
+
+
+def ler_lote(conteudo, vao, *, pendencias=None):
+    """A lista de pendências, quando fornecida, impede fechar um lote parcial."""
     if len(conteudo.encode("utf-8")) > 300_000:
         raise ValueError("A tabela ELU excede 300 kB.")
     leitor = linhas_csv(normalizar_lote(conteudo))
@@ -98,44 +147,37 @@ def ler_lote(conteudo, vao):
         raise ValueError("Use o cabeçalho do modelo ELU. A sexta coluna é vsd_kN e a sétima, opcional, é binario.")
     regioes, cortes, binarios = [], {}, set()
     ordenadas = defaultdict(list)
-    for numero, linha in leitor:
-        if not any(c.strip() for c in linha):
-            continue
-        if len(linha)!=len(campos) or len(regioes)>=3000:
-            raise ValueError(f"Confira as colunas do cabeçalho e o limite de 3.000 regiões. Linha {numero}.")
-        comb=linha[0].strip()
-        if not comb or len(comb)>80 or any(ord(ch)<32 for ch in comb):
-            raise ValueError(f"Identifique a combinação na linha {numero}.")
+    for numero, linha in linhas_diagnosticadas(leitor, pendencias):
         try:
-            e,p,d,m = (float(s.replace(",", ".")) for s in linha[1:5])
-            v = float(linha[5].replace(",", ".")) if len(linha)>5 and linha[5].strip() else None
+            regiao, v, salto = _regiao(numero, linha, campos, vao)
         except ValueError as erro:
-            raise ValueError(f"Valor numérico inválido na linha {numero}.") from erro
-        if not all(map(isfinite,(e,p,d,m))) or not (0<=e<p<d<=vao and 0<m<=1e6):
-            raise ValueError(f"Confira zeros, pico, vão e momento positivo (kN·m), linha {numero}.")
-        if min(p-e, d-p) <= TOL:
-            raise ValueError(f"Separe os zeros e o pico em mais de {TOL:g} mm na linha {numero}.")
+            avisar_linha(erro, pendencias)
+            continue
+        comb,e,p,d,m = regiao
         if v is not None:
-            if not isfinite(v) or not 0<=v<=1e9:
-                raise ValueError(f"Use o módulo do cortante máximo em kN na linha {numero}.")
             if comb in cortes and v != cortes[comb]:
-                raise ValueError(f"{comb} • repita o mesmo máximo de |VSd| do vão em todas as regiões.")
+                avisar_linha(ValueError(f"{comb} • repita o mesmo máximo de |VSd| do vão em todas as regiões. Linha {numero}."), pendencias)
+                v = max(v, cortes[comb])
             cortes[comb] = v
-        if len(linha)==7:
-            flag = linha[6].strip().lower()
-            if flag not in ("sim", "não", "nao", ""):
-                raise ValueError(f"Na coluna binario use sim ou não. Linha {numero}.")
-            if flag == "sim":
-                binarios.add((comb,p))
-        regioes.append((comb,e,p,d,m))
+        if salto:
+            binarios.add((comb,p))
+        regioes.append(regiao)
         ordenadas[comb].append((e,d))
-    if not regioes:
+    if not regioes and not pendencias:
         raise ValueError("Nenhuma região positiva ELU foi informada.")
+    ambiguas = set()
     for comb, limites in ordenadas.items():
         limites.sort()
         if any(d>e+TOL for (_,d),(e,_) in zip(limites,limites[1:])):
-            raise ValueError(f"Regiões positivas duplicadas ou sobrepostas na combinação {comb}.")
+            avisar_linha(ValueError(f"Regiões positivas duplicadas ou sobrepostas na combinação {comb}."), pendencias)
+            ambiguas.add(comb)
+    if ambiguas:
+        # A chave (combinação, pico) pode ser ambígua. Não misture esforços de regiões sobrepostas.
+        regioes = [r for r in regioes if r[0] not in ambiguas]
+        cortes = {k:v for k,v in cortes.items() if k not in ambiguas}
+        binarios = {k for k in binarios if k[0] not in ambiguas}
     return regioes, cortes, binarios
+
 
 def verificar_lote(caso, regioes):
     """Refaz flexão positiva e interação com os dados de cada região, sem misturar extremos."""
@@ -153,6 +195,14 @@ def verificar_lote(caso, regioes):
     return linhas
 
 MODELO_CRITICAS = "combinacao;pico_mm;secao_mm;msd_kNm\n"
+
+
+def aviso_zero_interno(x):
+    return (f"M = 0 em x = {decimal_br(x, 0)} mm no interior da região positiva. "
+            "Confira a precisão do diagrama. Se o zero for real, separe as regiões nesse ponto, "
+            "mesmo sem mudança de sinal. Informe cada pico com seus zeros adjacentes e reconte os pinos "
+            "(ABNT NBR 8800:2024, Anexo L, p. 205 e L.4.3).")
+
 
 def registrar_secao(posicoes, x):
     """Uma única ordenada por abscissa na mesma combinação e região positiva."""
@@ -172,7 +222,7 @@ def separar_secoes(entradas, pico, maximo):
     for x, m in entradas:
         registrar_secao(posicoes, x)
         if pico is not None and abs(x-pico) <= TOL and maximo is not None:
-            if abs(m-maximo) > 1e-6:
+            if abs(m-maximo) > 1e-6 or (m == 0) != (maximo == 0):
                 raise ValueError("O momento na seção coincidente precisa ser igual ao do pico.")
             coincide = True
         else:
@@ -180,8 +230,36 @@ def separar_secoes(entradas, pico, maximo):
     return adicionais, coincide
 
 
-def leituras_lote(regioes, conteudo):
-    """Seções para equilíbrio, mesmo quando ainda falta Ma,Rd ou o pino."""
+def _ler_secao_lote(numero, row, mapa, vistas, pendencias):
+    if len(row)!=4:
+        raise ValueError(f"Linha {numero}: use quatro colunas, até 3.000 seções.")
+    comb=row[0].strip()
+    try:
+        pico,x,msd=(float(x.replace(",",".")) for x in row[1:])
+    except ValueError as erro:
+        raise ValueError(f"Linha {numero}: coordenadas ou momento inválidos.") from erro
+    k=(comb,pico)
+    if not all(map(isfinite,(pico,x,msd))) or k not in mapa:
+        raise ValueError(f"Linha {numero}: use uma combinação e pico da tabela de regiões positivas.")
+    e,d,m=mapa[k]
+    if not e<x<d or not 0<=msd<=m:
+        raise ValueError(f"Linha {numero}: seção fora da região positiva ou momento incompatível com o pico.")
+    if msd == 0:
+        avisar_linha(ValueError(f"Linha {numero} • {comb} • {aviso_zero_interno(x)}"), pendencias)
+    if min(x-e,d-x) <= TOL:
+        raise ValueError(f"Linha {numero} • {comb} • confira a posição coincidente com um limite da região.")
+    if abs(x-pico)<=TOL and msd != 0 and abs(msd-m)>1e-6:
+        raise ValueError(f"Linha {numero} • {comb} • O momento na seção coincidente precisa ser igual ao do pico.")
+    try:
+        registrar_secao(vistas[k], x)
+    except ValueError as erro:
+        raise ValueError(f"Linha {numero} • {comb} • {erro}") from erro
+    if abs(x-pico)>TOL:
+        return dict(combinacao=comb,pico_mm=pico,secao_mm=x,msd_kNm=msd)
+
+
+def leituras_lote(regioes, conteudo, *, pendencias=None):
+    """Com coleta de pendências, conserva as leituras válidas e o zero interno nas secantes."""
     if len(conteudo.encode("utf-8"))>300_000:
         raise ValueError("Use uma tabela de seções até 300 kB.")
     leitor = linhas_csv(normalizar_lote(conteudo))
@@ -190,46 +268,32 @@ def leituras_lote(regioes, conteudo):
     mapa={(comb,p):(e,d,m) for comb,e,p,d,m in regioes}
     res=[]
     vistas=defaultdict(list)
-    quantidade=0
-    for numero, row in leitor:
-        if not any(x.strip() for x in row):
-            continue
-        if len(row)!=4 or quantidade>=3000:
-            raise ValueError(f"Linha {numero}: use quatro colunas, até 3.000 seções.")
-        comb=row[0].strip()
+    for numero, row in linhas_diagnosticadas(leitor, pendencias):
         try:
-            pico,x,msd=(float(x.replace(",",".")) for x in row[1:])
+            item = _ler_secao_lote(numero, row, mapa, vistas, pendencias)
         except ValueError as erro:
-            raise ValueError(f"Linha {numero}: coordenadas ou momento inválidos.") from erro
-        k=(comb,pico)
-        if not all(map(isfinite,(pico,x,msd))) or k not in mapa:
-            raise ValueError(f"Linha {numero}: use uma combinação e pico da tabela de regiões positivas.")
-        e,d,m=mapa[k]
-        if not e<x<d or not 0<=msd<=m:
-            raise ValueError(f"Linha {numero}: seção fora da região positiva ou momento incompatível com o pico.")
-        try:
-            registrar_secao(vistas[k], x)
-        except ValueError as erro:
-            raise ValueError(f"Linha {numero} • {comb} • {erro}") from erro
-        quantidade+=1
-        if abs(x-pico)<=TOL:
-            if abs(msd-m)>1e-6:
-                raise ValueError("O momento na seção coincidente precisa ser igual ao do pico.")
-            continue
-        res.append(dict(combinacao=comb,pico_mm=pico,secao_mm=x,msd_kNm=msd))
-    if not vistas:
+            avisar_linha(erro, pendencias)
+        else:
+            if item is not None:
+                res.append(item)
+    if not vistas and not pendencias:
         raise ValueError("Nenhuma seção crítica do lote foi informada.")
     return res
 
 
 def criticas_lote(caso, regioes, conteudo, mra):
     """L.4.3.1 com QRd constante e leituras da mesma combinação."""
+    return verificar_secoes_lote(caso, regioes, leituras_lote(regioes, conteudo), mra)
+
+
+def verificar_secoes_lote(caso, regioes, leituras, mra):
+    """Calcula apenas seções positivas. A leitura nula já gerou pendência na importação."""
     from calculo import verifica, secao_critica
     if not mra or not isfinite(mra) or mra<=0:
         raise ValueError("Informe Ma,Rd para FLA e uma tabela de seções até 300 kB.")
     mapa = {(comb,p):(e,d,m) for comb,e,p,d,m in regioes}
     cache = {}
-    res = leituras_lote(regioes, conteudo)
+    res = [item.copy() for item in leituras if item["msd_kNm"] > 0]
     for item in res:
         k = item["combinacao"],item["pico_mm"]
         if k not in cache:

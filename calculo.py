@@ -5,7 +5,7 @@ from fractions import Fraction
 from functools import lru_cache
 from math import ceil, floor, isfinite, pi, sqrt
 
-from interacao import TOL, contar, minimo_inteiro, por_lado
+from interacao import TOL, aviso_zero_interno, contar, minimo_inteiro, por_lado
 from materiais import validar_fy_armadura
 
 E = 200_000.0
@@ -596,6 +596,8 @@ def quantidade_secao(n, momento, maximo, mrd_fla):
 
 def secao_critica(c, r, x, momento, mrd_fla):
     """L.4.3.1. Distribuição de conectores em trechos com força concentrada."""
+    if c.nulo_esq < x < c.fim_positivo and momento == 0:
+        raise ValueError(aviso_zero_interno(x))
     if not c.nulo_esq < x < c.fim_positivo or momento < 0 or momento > c.msd or mrd_fla <= 0:
         raise ValueError("Confira posição dentro da região positiva, momentos da mesma combinação e resistência do aço à FLA.")
     if abs(x-c.x_max) < 1e-7:

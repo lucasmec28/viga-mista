@@ -1,8 +1,30 @@
 """Limites geométricos de pré-detalhamento e resistência do perfil para L.4.3.1."""
-from math import ceil, floor
+from math import ceil, floor, isfinite
+import re
 
 from calculo import espacamento_maximo, racional, ValorCalculado
 from fases import limite_fla
+from fechamento import posicoes_reais
+
+
+def estacoes_com_desvios(texto, vao):
+    """Aceita a lista original ou pares x:desvio em mm, na mesma seção de nervura."""
+    if ":" not in texto:
+        return posicoes_reais(texto, vao), None
+    pares = []
+    for item in re.split(r"[;\s]+", texto.strip()):
+        if not item:
+            continue
+        try:
+            x, d = (float(v.replace(",", ".")) for v in item.split(":"))
+        except ValueError as erro:
+            raise ValueError("Informe x:desvio em todas as estações, por exemplo 152,5:0 457,5:10.") from erro
+        if not isfinite(d) or d < 0:
+            raise ValueError("O desvio do stud em cada estação deve ser um módulo finito e não negativo.")
+        pares.append((x, d))
+    # A mesma validação da lista simples rejeita duplicatas e coordenadas fora do vão.
+    eixos = posicoes_reais(" ".join(str(x) for x, _ in pares), vao)
+    return eixos, tuple(d for _, d in sorted(pares))
 
 
 def faixa_pino(hf, altura, comercial, cobrimento, diametro=19.):
