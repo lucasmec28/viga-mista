@@ -12,8 +12,8 @@ from materiais import ARMADURAS, BOLETIM_HARD, campos_ec, verificar_pino, classe
 from equilibrio import conferir_equilibrio, conflito_cargas_l1
 from envoltoria import AJUDA as AJUDA_ENV, ESCOPO as ESCOPO_ENV, MODELO as MODELO_ENV, ler_tensoes, envoltoria_positiva
 from cargas_area import ACAO_AREA, faixa_mm, preparar_cargas
-from interface_fases import OBRA_ZERADA, conferir_pre_cura
-from fases import sensibilidade_laminado
+from interface_fases import OBRA_ZERADA, conferir_pre_cura, falha_apoio_isolado
+from fases import sensibilidade_laminado, CONTINUA, EXTERNO, CRITICO
 from interface_fases import BIAP, FIXA, apoio, concretagem, entrada, momento, resultados_apoio, orientar_apoios
 from intervalos import intervalos_finais
 from arquivos import VERSAO, FORMATO, serializar_caso, FATOR_KGF, FATORES_KGF, Formulario, ImportacaoInvalida, ler_caso, modo_importacao
@@ -1388,21 +1388,42 @@ def exibir(form):
             pendentes.append(conflito_cargas)
         # O aço isolado dos apoios independe do conector. Não estimar o
         # momento da seção mista com dados incompletos de pinos ou laje.
-        negativos_parciais, aco_parcial = [], []
-        if caso is not None and not erro_fy and None not in (msd,vsd,xmax,ze,zd) and 0<=ze<xmax<zd<=vao:
+        negativos_parciais, aco_parcial, mistos_parciais = [], [], []
+        if caso is not None and not erro_fy:
+            diagrama = None not in (msd,xmax,ze,zd) and 0<=ze<xmax<zd<=vao
+            secao = None
+            if (diagrama and vsd is None and fu is not None and bf is not None
+                    and not falta_largura_mh and emh is not None and not erro_estacoes):
+                try:
+                    secao = verifica(caso,parcial_sem_vsd=True)
+                except ValueError as erro:
+                    pendentes.append("Seção mista • "+str(erro))
+                else:
+                    mistos_parciais.extend(q for q in secao["checks"] if q[0]=="Momento positivo")
             for lado, entrada_apoio in apoios.items():
-                if not (entrada_apoio.get("aco") or entrada_apoio.get("falha_local")):
+                aco_apoio = entrada_apoio.get("aco") or {}
+                mista = "mista" in entrada_apoio
+                if mista and secao is None:
+                    continue
+                if not (mista or aco_apoio or entrada_apoio.get("falha_local")):
+                    continue
+                if not diagrama and aco_apoio.get("metodo") not in (CONTINUA,EXTERNO,CRITICO):
+                    if falha := falha_apoio_isolado(caso,nome,entrada_apoio):
+                        negativos_parciais.append(falha)
                     continue
                 try:
-                    linhas, detalhe = resultados_apoio(caso,{},nome,lado,entrada_apoio,apoios,unid,conv,
+                    linhas, detalhe = resultados_apoio(caso,secao or {},nome,lado,entrada_apoio,apoios,unid,conv,
                         leituras=leituras_principais,cargas_concentradas=cargas_principais,internos=detalhes_internos)
                 except ValueError as erro:
                     pendentes.append(str(erro))
+                    if falha := falha_apoio_isolado(caso,nome,entrada_apoio):
+                        negativos_parciais.append(falha)
                 else:
-                    negativos_parciais.extend(linhas)
+                    (mistos_parciais if mista else negativos_parciais).extend(linhas)
                     if detalhe:
                         aco_parcial.append(detalhe)
-        status = situacao(checks_obra + checks_internos + corte + negativos_parciais, pendentes, verificacoes_externas)
+        status = situacao(checks_obra + checks_internos + corte + negativos_parciais + mistos_parciais,
+                          pendentes, verificacoes_externas)
         with t4:
             avisar(motivo)
             if corte:
@@ -1410,7 +1431,8 @@ def exibir(form):
                            "Os limites por equilíbrio supõem trechos sem salto de momento, salvo binários declarados no lote. "
                            "As demais verificações da seção mista estão incompletas.")
             for fase, linhas in (("na construção", checks_obra), ("na estabilidade após a cura", checks_internos),
-                                 ("no cortante após a cura", corte), ("nos apoios de aço isolado", negativos_parciais)):
+                                 ("no cortante após a cura", corte), ("nos apoios de aço isolado", negativos_parciais),
+                                 ("na seção mista", mistos_parciais)):
                 reprovacoes = [f"{nome} · {numero(s)} / {numero(d)} {un}"
                                for nome,s,d,un,_ in linhas if not atende_criterio(s,d,un)]
                 if reprovacoes:
@@ -1421,6 +1443,7 @@ def exibir(form):
                          "estabilidade_interna":checks_internos, "cortante_final_parcial":corte,
                          "equilibrio_elu":eq_parcial, "cortantes_lote":dados_parciais, "escopo_lote":ESCOPO if lote_elu else None,
                          "apoios_aco_parciais":negativos_parciais,
+                         "flexao_mista_parcial":mistos_parciais,
                          "resistências_por_trecho":detalhes_fases + detalhes_internos + aco_parcial})
 
     if erro_fy:
@@ -1625,6 +1648,8 @@ def exibir(form):
                         leituras=leituras_principais,cargas_concentradas=cargas_principais,internos=detalhes_internos)
                 except ValueError as erro:
                     faltas.append(str(erro))
+                    if falha := falha_apoio_isolado(caso,nome,negativas):
+                        checks.append(falha)
                 else:
                     checks.extend(verificacoes)
                     if detalhe:

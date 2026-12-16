@@ -709,6 +709,19 @@ def validar_diagrama_apoio(c, lado, dados, apoios, unid="kN·m", conv=1.):
             raise ValueError("MCL difere entre os apoios. Ambos os trechos cobrem o vão inteiro e têm o mesmo centro.")
 
 
+def falha_apoio_isolado(c,nome,entrada):
+    """Sem diagrama não inferir FLT. Preservar excessos sobre o teto do aço."""
+    if entrada.get("falha_local"):
+        return entrada["falha_local"]
+    dados = entrada.get("aco")
+    if not dados or "mista" in entrada:
+        return None
+    msd = entrada["msd"]
+    if dados.get("metodo") == TRACIONADA:
+        msd = max(msd, -dados["m1"])
+    return _falha_local(None,None,c.perfil,nome,c.fy,msd,entrada["titulo"])
+
+
 def resultados_apoio(c,r,nome,lado,entrada,apoios=None,unid="kN·m",conv=1.,*,leituras=(),
                      cargas_concentradas=False, internos=()):
     """Declare as forças do caso principal inclusive no pico, independentemente de leituras."""

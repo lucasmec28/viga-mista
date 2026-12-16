@@ -465,7 +465,7 @@ def limite_estacoes(c, inicio, fim):
     return limite
 
 
-def verifica(c):
+def verifica(c, *, parcial_sem_vsd=False):
     validar_fy_perfil(c.fy)
     p = c.perfil
     p.validar()
@@ -482,7 +482,9 @@ def verifica(c):
         raise ValueError("O concreto de densidade normal requer fck de 20 a 50 MPa (NBR 8800:2024, 4.6.3.1).")
     if not 0 < c.x_max < c.vao or (not c.estacoes_reais and c.primeira >= c.vao):
         raise ValueError("Confira a posição do primeiro pino e a seção de M máximo.")
-    cotas = (c.largura_esq, c.largura_dir, c.msd, c.vsd, c.emh)
+    cotas = (c.largura_esq, c.largura_dir, c.msd, c.emh)
+    if c.vsd is not None or not parcial_sem_vsd:
+        cotas += (c.vsd,)
     if any(v is None or not isfinite(v) for v in cotas):
         raise ValueError("Informe larguras, esforços e folga do pino com valores finitos.")
     if min(cotas) < 0:
@@ -613,7 +615,6 @@ def verifica(c):
     vrd = cortante_aco(p,c.fy)
     checks = [
         ("Momento positivo", c.msd, mrd, "kN·m", "L.2.3.1.1"),
-        ("Cortante vertical", c.vsd, vrd, "kN", "L.3 / 5.4.3"),
         ("Grau mínimo de interação", eta_requerida, eta, "fração", "L.2.3.1.1.2"),
         ("Altura da nervura", c.hf, 75, "mm", "L.2.6.1"),
         ("Largura útil da nervura", largura_minima_nervura(c.hf,c.paralelo,c.pinos_linha,c.diametro),
@@ -625,6 +626,8 @@ def verifica(c):
         ("Altura instalada mínima", 4*c.diametro, c.altura_pino, "mm", "L.4.1"),
         ("Altura instalada × comprimento comercial", c.altura_pino, c.comprimento_comercial, "mm", "Geometria"),
     ]
+    if c.vsd is not None:
+        checks.insert(1, ("Cortante vertical", c.vsd, vrd, "kN", "L.3 / 5.4.3"))
     maximo_eixos = espacamento_maximo(c.altura_laje, c.paralelo)
     if intervalos:
         checks.append(("Espaçamento longitudinal mínimo", 4*c.diametro, passo_min, "mm", "L.4.3.4"))
