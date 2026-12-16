@@ -36,7 +36,7 @@ from figuras import secao, longitudinal, detalhe_deck
 from memoria import conteudo, pdf, word, criterio_governante_viga, utilizacao
 from memoria import contagem_pinos, lista_estacoes, revisoes_json
 from calculo import racional, validar_fy_perfil, fora_da_malha, alma_compacta, espacamento_maximo, largura_minima_nervura
-from calculo import Caso, Perfil, verifica, secao_critica, envoltoria_costura, folgas_pino, flecha_por_momentos
+from calculo import Caso, Perfil, verifica, InteracaoSemFlexao, secao_critica, envoltoria_costura, folgas_pino, flecha_por_momentos
 from catalogos import (BITOLAS, SOB_ENCOMENDA, DECKS, NERVURAS, MODOS_BF, PINOS,
                        CISER_SD, PESOS_MBP, GERDAU, DESENHO_MF, largura_trapezio, perfil_catalogo)
 
@@ -1362,7 +1362,7 @@ def exibir(form):
                        "fração",REF_INTERACAO) for t in r["interacao_trechos"])
         return checks
 
-    def resultado_parcial(motivo, avisar=st.info):
+    def resultado_parcial(motivo, avisar=st.info, falha_flexao=None):
         """As verificações já exibidas em Esforços e fases continuam válidas."""
         pendentes = list(dict.fromkeys([motivo, *faltas]))
         # A alma do perfil pode ser verificada antes de definir laje, fixações e fu do pino.
@@ -1407,13 +1407,13 @@ def exibir(form):
                            and emh is not None and emh>=0 and not erro_estacoes)
             if dados_secao and regioes:
                 erros = []
-                lote_parcial = verificar_lote(caso,regioes,pendencias=erros)
+                lote_parcial = verificar_lote(caso,regioes,pendencias=erros,incluir_sem_mrd=True)
                 for t in lote_parcial:
                     nome_trecho = f"{t['combinacao']} ({t['lado']})"
                     if not t["atende"]:
                         mistos_parciais.append(("Interação mínima • "+nome_trecho,
                                                t["minimo"],t["eta"],"fração",REF_INTERACAO))
-                    if t["msd_kNm"] > t["mrd_kNm"]+1e-9:
+                    if t["mrd_kNm"] is not None and t["msd_kNm"] > t["mrd_kNm"]+1e-9:
                         mistos_parciais.append(("Momento positivo • "+nome_trecho,
                                                t["msd_kNm"],t["mrd_kNm"],"kN·m","L.2.3.1.1"))
                 if secoes and mra:
@@ -1428,6 +1428,8 @@ def exibir(form):
                     secao = verifica(caso,parcial_sem_vsd=True,interacao_sem_msd=True)
                 except ValueError as erro:
                     pendentes.append("Seção mista • "+str(erro))
+                    if isinstance(erro, InteracaoSemFlexao):
+                        falha_flexao = erro
                 else:
                     trechos_parciais = secao["interacao_trechos"]
                     mistos_parciais.extend(q for q in verificacoes_principais(secao) if q[0]!="Cortante vertical")
@@ -1451,6 +1453,11 @@ def exibir(form):
                             mistos_parciais.extend(linhas_costura)
                         except ValueError as erro:
                             pendentes.append("Costura d-d • "+str(erro))
+            if falha_flexao is not None:
+                trechos_parciais = falha_flexao.dados["interacao_trechos"]
+                for t in trechos_parciais:
+                    mistos_parciais.append((f"Interação mínima • trecho {t['lado']} (caso principal)",
+                                            t["minimo"],t["eta"],"fração",REF_INTERACAO))
             for lado, entrada_apoio in apoios.items():
                 aco_apoio = entrada_apoio.get("aco") or {}
                 mista = "mista" in entrada_apoio
@@ -1480,6 +1487,11 @@ def exibir(form):
                           pendentes, verificacoes_externas)
         with t4:
             avisar(motivo)
+            for t in trechos_parciais + lote_parcial:
+                if not t["atende"] and t.get("minimo_pinos_agrupados") is not None:
+                    st.caption(f"{t.get('combinacao','Caso principal')} • trecho {t['lado']} · "
+                               f"{t['n']} pinos disponíveis para {t['minimo_pinos_agrupados']} exigidos "
+                               "em estações inteiras com o QRd atual.")
             if corte:
                 st.caption("Cortante após a cura • verificação independente do pino e da laje. "
                            "Os limites por equilíbrio supõem trechos sem salto de momento, salvo binários declarados no lote. "
@@ -1573,7 +1585,7 @@ def exibir(form):
                 try:
                     erros_regioes = []
                     regioes_lote, c_valores, c_binarios = ler_lote(lote_elu,vao,pendencias=erros_regioes)
-                    lote = verificar_lote(caso, regioes_lote, pendencias=erros_regioes)
+                    lote = verificar_lote(caso, regioes_lote, pendencias=erros_regioes, incluir_sem_mrd=True)
                     if erros_regioes:
                         lote_valido = False
                         faltas.extend("Interação em lote • "+msg for msg in erros_regioes)
@@ -1583,10 +1595,12 @@ def exibir(form):
             crit_interacao = None
             if lote:
                 crit_interacao = max(lote,key=lambda t:(not t["atende"], t["minimo"]/t["eta"] if t["eta"] else float("inf")))
-                crit_flexao = max(lote,key=lambda t:t["msd_kNm"]/t["mrd_kNm"])
+                crit_flexao = max((t for t in lote if t["mrd_kNm"] is not None),
+                                  key=lambda t:t["msd_kNm"]/t["mrd_kNm"], default=None)
                 checks.append((f"Interação mínima • {crit_interacao['combinacao']} ({crit_interacao['lado']})",
                                crit_interacao["minimo"],crit_interacao["eta"],"fração",REF_INTERACAO))
-                checks.append((f"Momento positivo • {crit_flexao['combinacao']}",crit_flexao["msd_kNm"],
+                if crit_flexao:
+                    checks.append((f"Momento positivo • {crit_flexao['combinacao']}",crit_flexao["msd_kNm"],
                                crit_flexao["mrd_kNm"],"kN·m","L.2.3.1.1"))
             pontos_corte = []
             if regioes_lote and lote_criticas:
@@ -1750,7 +1764,7 @@ def exibir(form):
             trechos_criticos.extend(trechos_lote(regioes_lote, locais_lote))
             cruzamentos = [t for t in trechos_criticos if t["cruza_pico"]]
         except ValueError as erro:
-            resultado_parcial(str(erro), st.error)
+            resultado_parcial(str(erro), st.error, erro if isinstance(erro, InteracaoSemFlexao) else None)
             return
         equilibrio = conferir_equilibrio(caso, apoios, leituras_principais, internos=detalhes_internos,
                                          cargas_concentradas=cargas_principais)

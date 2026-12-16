@@ -465,6 +465,13 @@ def limite_estacoes(c, inicio, fim):
     return limite
 
 
+class InteracaoSemFlexao(ValueError):
+    """Diagnóstico de interação completa quando o modelo de flexão não se aplica."""
+    def __init__(self, motivo, dados):
+        self.dados = dados
+        super().__init__(motivo)
+
+
 def verifica(c, *, parcial_sem_vsd=False, interacao_sem_msd=False):
     validar_fy_perfil(c.fy)
     p = c.perfil
@@ -607,18 +614,29 @@ def verifica(c, *, parcial_sem_vsd=False, interacao_sem_msd=False):
         eta_min = min(1, max(0.4*cr*(1+0.8*rho), (1 if c.escorada else 0.85)*cr**2*eta0))
         return bloco, mrd, eta_min
 
-    bloco, mrd, eta_min = flexao(n)
+    def por_trecho(exigencia, estudo):
+        trechos = por_lado(c.nulo_esq, c.x_max, c.fim_positivo, ne, nd, q_kN, fhd_kN, exigencia, estudo)
+        # A recomendação arredonda o grupo. O critério usa a força efetivamente disponível.
+        alvo = n_integral if c.exige_completa else estudo
+        estacoes = None if alvo is None else (alvo+c.pinos_linha-1)//c.pinos_linha
+        for t in trechos:
+            t.update(minimo_estacoes=estacoes,
+                     minimo_pinos_agrupados=None if estacoes is None else estacoes*c.pinos_linha,
+                     limite_estacoes=limite_estacoes(c,t["inicio_mm"],t["fim_mm"]))
+        return trechos
+
+    try:
+        bloco, mrd, eta_min = flexao(n)
+    except ValueError as erro:
+        if not c.exige_completa:
+            raise
+        # Fhd e QRd independem da posição da linha neutra. Não extrapolar MRd.
+        dados = dict(interacao_trechos=por_trecho(1., None), mrd=None, q=q_kN,
+                     fhd=fhd_kN, b=b, b_esq=b_esq, b_dir=b_dir)
+        raise InteracaoSemFlexao(str(erro), dados) from erro
     eta_requerida = 1.0 if c.exige_completa else eta_min
     n_estudo = None if c.exige_completa else minimo_estudo(c, q_kN, fhd_kN, n_integral, flexao)
-    trechos = por_lado(c.nulo_esq, c.x_max, c.fim_positivo, ne, nd, q_kN, fhd_kN, eta_requerida, n_estudo)
-    # Orientação de arranjo. O veredito de interação continua baseado nas
-    # forças e na contagem real, inclusive no Estudo com interação parcial.
-    alvo = n_integral if c.exige_completa else n_estudo
-    estacoes = None if alvo is None else (alvo+c.pinos_linha-1)//c.pinos_linha
-    for t in trechos:
-        t.update(minimo_estacoes=estacoes,
-                 minimo_pinos_agrupados=None if estacoes is None else estacoes*c.pinos_linha,
-                 limite_estacoes=limite_estacoes(c,t["inicio_mm"],t["fim_mm"]))
+    trechos = por_trecho(eta_requerida, n_estudo)
     eta = min(t["eta"] for t in trechos)
     vrd = cortante_aco(p,c.fy)
     checks = [

@@ -215,16 +215,18 @@ def ler_lote(conteudo, vao, *, pendencias=None):
     return regioes, cortes, binarios
 
 
-def verificar_lote(caso, regioes, *, pendencias=None):
+def verificar_lote(caso, regioes, *, pendencias=None, incluir_sem_mrd=False):
     """Refaz flexão positiva e interação com os dados de cada região, sem misturar extremos."""
-    from calculo import verifica
+    from calculo import verifica, InteracaoSemFlexao
     linhas = []
     for comb,e,p,d,m in regioes:
         try:
             r=verifica(replace(caso,nulo_esq=e,x_max=p,nulo_dir=d,msd=m),parcial_sem_vsd=True)
         except ValueError as erro:
             avisar_linha(ValueError(f"{comb}, região {e:g}–{d:g} mm • {erro}"), pendencias)
-            continue
+            if not incluir_sem_mrd or not isinstance(erro, InteracaoSemFlexao):
+                continue
+            r = erro.dados
         for trecho in r["interacao_trechos"]:
             linhas.append(dict(combinacao=comb,pico_mm=p,msd_kNm=m,mrd_kNm=r["mrd"],
                                qrd_kN=r["q"], fhd_kN=r["fhd"], b_efetiva_mm=r["b"],

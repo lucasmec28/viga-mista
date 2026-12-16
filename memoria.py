@@ -109,6 +109,10 @@ def resumo_diagrama(d):
 def resumo_flexao_lote(meta):
     """O pico de maior MSd/MRd pode diferir do trecho crítico para a interação."""
     pico=pico_flexao_lote(meta)
+    aviso = " A flexão das regiões sem MRd permanece pendente." if any(
+        t["mrd_kNm"] is None for t in meta["interacao_lote"]) else ""
+    if pico is None:
+        return "Flexão positiva do lote fora do domínio do método. A interação completa foi verificada separadamente."
     msd,mrd=par(pico["msd_kNm"],pico["mrd_kNm"])
     lados=[t for t in meta["interacao_lote"] if (t["combinacao"],t["pico_mm"]) ==
            (pico["combinacao"],pico["pico_mm"])]
@@ -118,7 +122,7 @@ def resumo_flexao_lote(meta):
     return (f"Maior utilização na flexão positiva do lote • {pico['combinacao']} "
             f"com pico em x = {decimal_br(pico['pico_mm'])} mm. "
             f"MSd = {msd} kN·m e MRd = {mrd} kN·m "
-            f"({percentual(pico['msd_kNm']/pico['mrd_kNm'])}%). Trechos do pico • {trechos}.")
+            f"({percentual(pico['msd_kNm']/pico['mrd_kNm'])}%). Trechos do pico • {trechos}.{aviso}")
 
 
 def grupo(linha):

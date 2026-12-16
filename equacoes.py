@@ -54,7 +54,8 @@ def criterio_governante_viga(checks):
 def pico_flexao_lote(meta):
     """O resultado de flexão é comum aos dois lados do pico."""
     return meta.get("interacao_lote_flexao") or max(
-        meta.get("interacao_lote") or [], key=lambda t:t["msd_kNm"]/t["mrd_kNm"], default=None)
+        (t for t in meta.get("interacao_lote") or [] if t["mrd_kNm"] is not None),
+        key=lambda t:t["msd_kNm"]/t["mrd_kNm"], default=None)
 
 
 def secao_lote_governante(secoes):
