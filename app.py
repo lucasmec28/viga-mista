@@ -21,7 +21,7 @@ from arquivos import CAMPOS_PERFIL, ESPESSURA_MBP, FASES_ELS, VAO
 from rastreio import assinatura, origem_json, assinatura_flecha, confirmacao_valida
 from diagramas import MODELO as MODELO_CSV
 from servico import limite_flecha, selecionar_diagramas, confirmar_diagramas, mostrar_inercias
-from servico import efeito_residual, compor_incrementos
+from servico import efeito_residual, compor_incrementos, conferir_apoios_csv, aviso_apoios_csv
 from servico import preparar_flecha, formulario_flecha, guardar_flecha, alternar_csv, descartar_flechas
 from fechamento import (COMPLETA, ESTUDO, MODO, REFERENCIAS, tensoes_elasticas_positivas,
                         tensoes_elasticas_apoio, calcular_laco, situacao, atende_criterio)
@@ -1132,14 +1132,25 @@ def exibir(form):
                                help=ajuda_campo("Inserir cargas por área"),key=f"cargas_area/ativa/{form.revisao}")
         esquerda, direita = [x/1000 for x in faixas]
         st.write(f"Faixa tributária: **{faixa_tributaria_br(esquerda,direita)}**.")
+        # Rascunho da sessão por revisão. As parcelas ocultas não entram na exportação.
+        memoria_area = st.session_state.setdefault(f"entradas/{form.revisao}", {})
+        if not opcional:
+            rascunho_area = {k: st.session_state.get(f"cargas_area/{form.revisao}/{k}") for k, _, _ in ACAO_AREA}
+            if any(v is not None for v in rascunho_area.values()):
+                memoria_area["cargas_por_area"] = rascunho_area
+                st.info("Parcelas desativadas. Para recuperá-las nesta sessão, marque a opção novamente. "
+                        "O JSON e a memória incluem somente as cargas ativas.")
         if opcional:
+            recuperadas_area = memoria_area.pop("cargas_por_area", {})
+            if recuperadas_area and cargas_importadas is None:
+                st.info("Cargas por área recuperadas. Confira as fases e a faixa tributária atual antes de usar as cargas lineares.")
             if esquerda+direita == 0:
                 st.warning("Sem faixa tributária de laje. Não use a conversão se a carga chega à viga por outro caminho.")
             entradas_area = {}
             colunas = st.columns(2)
             for i,(chave,fase,classe) in enumerate(ACAO_AREA):
                 with colunas[i//2]:
-                    valor = (cargas_importadas or {}).get(chave)
+                    valor = (cargas_importadas if cargas_importadas is not None else recuperadas_area).get(chave)
                     entradas_area[chave] = st.number_input(f"{fase} • {classe} (kN/m²)",
                         value=None if valor is None else float(valor),
                         help=ajuda_campo(f"{fase} • {classe} (kN/m²)"),min_value=-1e9,max_value=1e9,format="%.4f",key=f"cargas_area/{form.revisao}/{chave}")
@@ -1186,6 +1197,21 @@ def exibir(form):
                 base_diagramas, csv_atual, campos_flecha, vao, faltas)
             if dados_diagramas is None:
                 verificacoes_externas.append("Operação • importe e confirme os diagramas de serviço atuais.")
+            residuos = conferir_apoios_csv(fases_csv, parcela_flecha, vinculo == BIAP)
+            if residuos:
+                aviso = aviso_apoios_csv(residuos)
+                st.warning(aviso)
+                if resultado_diagramas is not None:
+                    resultado_diagramas["momentos_residuais_apoios_kNm"] = residuos
+                    if completa:
+                        if not confirmar_excecao(
+                                "binario_csv", "Conferi os binários aplicados nas extremidades da viga biapoiada no ELS",
+                                "Confirme somente se os binários externos explicam os momentos acumulados "
+                                "nos apoios após a mudança de vínculos. Identifique a memória no fechamento.",
+                                [obra, campos_flecha, dados_diagramas, residuos]):
+                            faltas.append("ELS • "+aviso)
+                    else:
+                        verificacoes_externas.append("ELS • "+aviso)
         st.session_state.setdefault("origem_caso", {})["diagramas_ativos_els"] = registro_diagramas
         candidatas = {}
         if flecha and not momentos_flecha and delta is not None:
@@ -1791,6 +1817,11 @@ def exibir(form):
                 exigencias.append(("pre_cura", "Conciliação da pré-cura e da concretagem",
                                    "Indique o documento, a revisão e o item que conciliam os esforços de obra "
                                    "com os incrementos de serviço e a hipótese de escoramento."))
+            if resultado_diagramas and resultado_diagramas.get("momentos_residuais_apoios_kNm"):
+                exigencias.append(("binario_csv", "Conciliação dos binários nos apoios da flecha total",
+                                   "Cite o modelo, a revisão, a combinação de serviço e a memória de equilíbrio. "
+                                   "Identifique o valor e o sentido de cada binário aplicado e os incrementos "
+                                   "correspondentes à liberação dos vínculos."))
             if resultado_diagramas and resultado_diagramas.get("alertas_inercias"):
                 chave_csv, titulo_csv = "inercias_csv", "Justificativa das inércias do CSV por fase"
                 ajuda_csv = ("Identifique o cálculo que justifica a rigidez de cada trecho. Confira a "

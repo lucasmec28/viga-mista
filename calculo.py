@@ -413,11 +413,14 @@ def verifica(c):
         raise ValueError("O concreto de densidade normal requer fck de 20 a 50 MPa (NBR 8800:2024, 4.6.3.1).")
     if not 0 < c.x_max < c.vao or (not c.estacoes_reais and c.primeira >= c.vao):
         raise ValueError("Confira a posição do primeiro pino e a seção de M máximo.")
-    if min(c.largura_esq, c.largura_dir, c.msd, c.vsd, c.emh) < 0:
+    cotas = (c.largura_esq, c.largura_dir, c.msd, c.vsd, c.emh)
+    if any(v is None or not isfinite(v) for v in cotas):
+        raise ValueError("Informe larguras, esforços e folga do pino com valores finitos.")
+    if min(cotas) < 0:
         raise ValueError("O módulo considera momento positivo e cortante em módulo.")
     if any(v is not None and (not isfinite(v) or v <= 0) for v in (c.fundo_livre, c.topo_livre)):
         raise ValueError("Confira as aberturas livres da nervura, em mm.")
-    if c.pinos_linha not in (1, 2, 3):
+    if type(c.pinos_linha) is not int or c.pinos_linha not in (1, 2, 3):
         raise ValueError("O arranjo admite uma a três linhas transversais de pinos por estação.")
     if not isfinite(c.afast_transv) or c.afast_transv < 0:
         raise ValueError("Confira o afastamento transversal entre pinos.")

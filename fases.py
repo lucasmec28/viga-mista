@@ -407,6 +407,21 @@ def secao_fissurada(c, area, cobr_eixo, es=ES_ARMADURA):
     positivo(es, "módulo de elasticidade da armadura")
     if not 0 < cobr_eixo < c.altura_laje - c.hf:
         raise ValueError("O eixo da armadura deve estar na capa acima das nervuras.")
+    # O centroide mais próximo do topo para uma área As em uma faixa b
+    # é o de uma lâmina maciça de espessura As/b. O limite da outra face
+    # da capa é simétrico. Nem a taxa nem o cobrimento normativos são
+    # deduzidos desse teste puramente geométrico.
+    if hasattr(c, "largura_esq") and hasattr(c, "largura_dir"):
+        b = racional(c.largura_esq) + racional(c.largura_dir)
+        capa = racional(c.altura_laje) - racional(c.hf)
+        centro = racional(cobr_eixo)
+        limite = 2*b*min(centro, capa-centro)
+        if racional(area) >= limite:
+            largura, eixo, teto = (f"{float(x):.3f}".replace(".", ",") for x in (b, centro, limite))
+            raise ValueError(f"A armadura longitudinal não cabe na capa. Com até {largura} mm de largura "
+                             f"e centroide a {eixo} mm do topo, o limite geométrico de aço maciço é "
+                             f"{teto} mm². Confira área, posição das barras, cobrimento e espaçamento. "
+                             "O detalhamento real exige uma área menor.")
     p = c.perfil
     yr = p.d + c.altura_laje - cobr_eixo
     area_eq = (es / E) * area

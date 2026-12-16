@@ -1,6 +1,10 @@
 # Viga mista LRO
 
-Verificador Streamlit em português para viga de piso I com mesas centradas na alma, prismática, biapoiada ou com momentos negativos nos apoios, de alma cheia compacta, com steel deck e pinos de cabeça soldados através da fôrma. ABNT NBR 8800:2024 com a Errata 1 de 25/02/2025. Versão 0.8.13.
+Verificador Streamlit em português para viga de piso I com mesas centradas na alma, prismática, biapoiada ou com momentos negativos nos apoios, de alma cheia compacta, com steel deck e pinos de cabeça soldados através da fôrma. ABNT NBR 8800:2024 com a Errata 1 de 25/02/2025. Versão 0.8.14.
+
+## Revisão 0.8.14
+
+Na flecha total de uma viga biapoiada, o aplicativo confere os momentos nos apoios após somar os incrementos de serviço do CSV. A seção fissurada rejeita armadura que não cabe na capa. A sessão recupera as cargas por área quando a opção é reativada. Consulte as [orientações e os exemplos numéricos](docs/REVISAO_0814.md).
 
 ## Revisão 0.8.13
 

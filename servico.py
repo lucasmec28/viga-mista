@@ -5,9 +5,9 @@ from math import fsum, ulp
 import streamlit as st
 
 from arquivos import Formulario, LIMITE_MM, _em_knm
-from diagramas import LIMITE, integrar_diagramas, ler_diagramas
+from diagramas import LIMITE, integrar_diagramas, ler_diagramas, momentos_apoios
 from fases import secao_fissurada
-from formatacao import par
+from formatacao import decimal_br, par
 from rastreio import assinatura_diagramas, confirmacao_valida
 
 PROPORCIONAL = "L / divisor"
@@ -607,6 +607,21 @@ def mostrar_inercias(fases, caso, r, numero, apoios, parcela):
     if erros or alertas:
         st.caption("Estes limites de conferência são critérios de controle do app.")
     return linhas, alertas, erros
+
+
+def conferir_apoios_csv(fases, parcela, biapoiada):
+    """A parcela incremental não determina os momentos finais nos apoios."""
+    if not fases or parcela != "Total" or not biapoiada:
+        return {}
+    return {lado: m for lado, m in momentos_apoios(fases).items() if m}
+
+
+def aviso_apoios_csv(residuos):
+    valores = " · ".join(f"apoio {lado} = {decimal_br(m)} kN·m" for lado, m in residuos.items())
+    return (f"Flecha total da viga biapoiada • momento acumulado no CSV ({valores}). "
+            "Sem binário externo, a soma com sinal das fases deve zerar em cada extremidade. "
+            "Confira se incluiu os incrementos da liberação dos engastes e da retirada das escoras. "
+            "Corrija o CSV ou justifique os binários aplicados no modelo final.")
 
 
 def confirmar_diagramas(base, atual, campos, vao, faltas):

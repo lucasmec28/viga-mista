@@ -1,5 +1,5 @@
 """Integração de diagramas de serviço externos. x em mm, M em kN·m e I em cm⁴."""
-from math import copysign, isfinite, sqrt
+from math import copysign, fsum, isfinite, sqrt, ulp
 from collections import defaultdict
 
 from calculo import E
@@ -57,6 +57,17 @@ def ler_diagramas(conteudo, vao):
     if not fases:
         raise ValueError("O CSV não contém trechos calculáveis.")
     return {fase:_unir_trechos(faixa,vao) for fase,faixa in fases.items()}
+
+def momentos_apoios(fases):
+    """Soma os incrementos assinados em 0+ e L−, independentemente da malha."""
+    def soma(indice, coluna):
+        valores = [trechos[indice][coluna] for trechos in fases.values()]
+        total = fsum(valores)
+        # Desprezar apenas o ruído de cancelamento de cada extremidade.
+        return 0. if abs(total) <= 8*ulp(max(map(abs, valores), default=0.)) else total
+
+    return {"esquerdo": soma(0, 2), "direito": soma(-1, 3)}
+
 
 def integrar_diagramas(fases, vao):
     """Flecha relativa à corda. M positivo gera deslocamento positivo para baixo."""
