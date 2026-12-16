@@ -5,9 +5,10 @@ from math import isfinite
 from ajudas import ajuda_campo
 from fechamento import ESTUDO, MODO
 from catalogos import BITOLAS, DECKS, MODOS_BF, PINOS
-from rastreio import META_IMPORTACAO
+from interacao import ler_regioes, normalizar_lote, leituras_lote
+from rastreio import META_IMPORTACAO, assinatura
 
-VERSAO = "0.8.12"
+VERSAO = "0.8.13"
 FORMATO = "lro.viga-mista/1"
 LIMITE = 8_000_000
 VINCULO = "Vínculos da viga na fase final"
@@ -443,6 +444,54 @@ class Formulario:
             memoria[chave] = sessao.get(chave, inicial)
         return ""
 
+    def alternar_secoes_lote(self, ativo, lote, inicial):
+        """Retém o último texto do campo que saiu da tela, sem guardar aceites."""
+        sessao = self.st.session_state
+        memoria = sessao.setdefault(f"entradas/{self.revisao}", {})
+        chave = None
+        if ativo and lote:
+            chave = f"lote_criticas/{self.revisao}/{self.vinculo}/{assinatura(lote)}"
+        anterior, vinculo, lote_anterior = memoria.get("campo_secoes_lote", (None, None, None))
+        memoria["campo_secoes_lote"] = chave, self.vinculo, lote
+        if sessao.get("conferir_json"):
+            if normalizar_lote(inicial) and not chave:
+                raise ImportacaoInvalida("O CSV de seções exige o lote ELU e a opção de cargas concentradas.")
+            return chave, inicial, False
+        guardado = False
+        if anterior and anterior != chave:
+            # A edição (inclusive uma exclusão) pode vir junto com a troca.
+            texto = sessao.get(anterior, "")
+            if normalizar_lote(texto):
+                # Uma edição contínua das solicitações conserva as mesmas regiões.
+                # Após ocultar o campo, apenas o lote exato recupera o rascunho.
+                if chave and vinculo == self.vinculo:
+                    ultimo = memoria.get("ultima_edicao_secoes", "")
+                    if normalizar_lote(texto) != ultimo:
+                        # As duas colagens podem ser enviadas no mesmo recálculo.
+                        # Só atribuir a edição ao destino quando os picos forem compatíveis.
+                        try:
+                            leituras_lote(ler_regioes(lote, self.valores[VAO]), texto)
+                        except ValueError:
+                            pass
+                        else:
+                            if ultimo:
+                                memoria[anterior] = ultimo
+                            memoria.pop(chave, None)
+                            return chave, texto, False
+                if chave and chave not in memoria and vinculo == self.vinculo:
+                    def regioes(csv):
+                        return sorted(r[:4] for r in ler_regioes(csv, self.valores[VAO]))
+                    try:
+                        if regioes(lote_anterior) == regioes(lote):
+                            return chave, texto, False
+                    except ValueError:
+                        pass  # O leitor do lote informa o erro na tela.
+                memoria[anterior] = texto
+                guardado = True
+            else:
+                memoria.pop(anterior, None)
+        return chave, memoria.pop(chave, ""), guardado
+
     def alternar_vinculo(self, vinculo):
         """Retém apenas o rascunho da sessão. Nunca exporta nem aprova um modelo inativo."""
         self.vinculo = vinculo
@@ -467,8 +516,7 @@ class Formulario:
         rascunhos[de] = dict(
             campos=campos, momentos=momentos, vao=anterior.get(VAO), diagrama=diagrama,
             lote=sessao.get(f"lote_elu/{self.revisao}/{de}", ""),
-            tensoes=sessao.get(f"tensoes_els/{self.revisao}/{de}", ""),
-            criticas=sessao.get(f"lote_criticas/{self.revisao}/{de}", ""))
+            tensoes=sessao.get(f"tensoes_els/{self.revisao}/{de}", ""))
 
         volta = rascunhos.pop(vinculo, {})
         cache.update(volta.get("momentos", {}))

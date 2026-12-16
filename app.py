@@ -229,7 +229,6 @@ def exibir(form):
             if volta is not None:
                 lote_importado = volta.get("lote", "")
                 tensoes_importadas = volta.get("tensoes", "")
-                criticas_importadas = volta.get("criticas", "")
                 diagramas_importados = volta.get("diagrama")
                 if volta:
                     st.info("Rascunho deste vínculo recuperado. Confira os esforços e as fases antes de confirmar novamente.")
@@ -913,15 +912,22 @@ def exibir(form):
                 st.error(conflito_cargas)
             apenas_lote = fixa and crit and not cargas_principais
             lote_criticas = ""
-            if crit and lote_elu:
+            chave_secoes, texto_secoes, guardado = form.alternar_secoes_lote(crit, lote_elu, criticas_importadas)
+            if guardado:
+                st.warning("O CSV de seções críticas do lote anterior ficou fora do cálculo e do JSON. "
+                           "Para recuperá-lo nesta sessão, use o mesmo vínculo e lote ELU e marque as cargas concentradas.")
+            if chave_secoes:
+                if texto_secoes and not st.session_state.get("conferir_json"):
+                    st.info("CSV de seções críticas do lote recuperado. Confira as combinações, as posições e os momentos.")
                 titulo_lote = "Seções críticas no lote ELU" + ("" if apenas_lote else " (opcional)")
-                with st.expander(titulo_lote,expanded=apenas_lote):
+                with st.expander(titulo_lote,expanded=apenas_lote or bool(texto_secoes)):
                     st.caption("Uma linha por seção com carga concentrada. Use a combinação e a coordenada de pico da tabela anterior. Informe o momento na própria seção na mesma combinação, em kN·m.")
                     st.download_button("Baixar cabeçalho CSV das seções críticas",MODELO_CRITICAS,
                                        "secoes_criticas_elu.csv","text/csv",on_click="ignore")
-                    lote_criticas = st.text_area("Seções críticas do lote",value=criticas_importadas,max_chars=300_000,
-                                                help=ajuda_campo("Seções críticas do lote"),key=f"lote_criticas/{form.revisao}/{vinculo}",placeholder=MODELO_CRITICAS.strip())
+                    lote_criticas = st.text_area("Seções críticas do lote",value=texto_secoes,max_chars=300_000,
+                                                help=ajuda_campo("Seções críticas do lote"),key=chave_secoes,placeholder=MODELO_CRITICAS.strip())
                     lote_criticas = normalizar_lote(lote_criticas)
+                    st.session_state[f"entradas/{form.revisao}"]["ultima_edicao_secoes"] = lote_criticas
             if apenas_lote and not lote_criticas:
                 faltas.append("Studs • com zero seções no caso principal, informe as regiões e as seções "
                               "críticas do lote ELU. Se não houver cargas concentradas, desmarque a opção (L.4.3.1).")
@@ -1428,10 +1434,10 @@ def exibir(form):
                 try:
                     erros_regioes = []
                     regioes_lote, c_valores, c_binarios = ler_lote(lote_elu,vao,pendencias=erros_regioes)
+                    lote = verificar_lote(caso, regioes_lote, pendencias=erros_regioes)
                     if erros_regioes:
                         lote_valido = False
                         faltas.extend("Interação em lote • "+msg for msg in erros_regioes)
-                    lote = verificar_lote(caso,regioes_lote)
                 except ValueError as erro:
                     lote_valido = False
                     faltas.append("Interação em lote • "+str(erro))
@@ -1449,7 +1455,7 @@ def exibir(form):
                 try:
                     pontos_corte = leituras_lote(regioes_lote, lote_criticas, pendencias=erros_locais)
                     if lote:
-                        locais_lote = verificar_secoes_lote(caso, regioes_lote, pontos_corte, mra)
+                        locais_lote = verificar_secoes_lote(caso, regioes_lote, pontos_corte, mra, pendencias=erros_locais)
                 except ValueError as erro:
                     erros_locais.append(str(erro))
                 if erros_locais:
@@ -2181,6 +2187,7 @@ except ImportacaoInvalida as erro:
     st.session_state["erro_importacao"] = str(erro)+" O caso anterior foi preservado."
     st.session_state.pop("conferir_json", None)
     st.session_state.pop(f"momentos/{form.revisao}", None)
+    st.session_state.pop(f"entradas/{form.revisao}", None)
     descartar_flechas(form.revisao)
     for k in ("revisao", "iniciais", "origem_caso", "avisos_importacao"):
         st.session_state.pop(k, None)

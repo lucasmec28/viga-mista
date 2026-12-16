@@ -173,12 +173,14 @@ def concretagem(form,p,nome,fy,unid,conv, *, confirmar_binario=None):
     st.caption("Informe o esforço de cada sinal e sua condição de estabilidade no mesmo trecho e combinação. "
                "Registre outros trechos se o maior M e o maior Lb ocorrerem em locais diferentes. Zero explícito indica ausência desse sinal.")
     checks, detalhes, faltas = [], [], []
+    momentos_obra = []
     for sinal,mesa in (("positivo","superior"),("negativo","inferior")):
         n = form.number_input("Trechos a verificar • momento "+sinal,1,10,1,key="obra/"+sinal+"/n")
         for i in range(n):
             titulo = f"Construção • momento {sinal} • trecho {i+1}"
             chave = f"obra/{sinal}/{i}"
             msd = momento(form,titulo,chave+"/msd",unid,conv)
+            momentos_obra.append(msd)
             if msd is None:
                 faltas.append(titulo+" — informar esforço ou zero.")
             elif msd > 0:
@@ -203,6 +205,14 @@ def concretagem(form,p,nome,fy,unid,conv, *, confirmar_binario=None):
                 checks.append((titulo,msd,linha["mrd"],"kN·m",ref))
     conferir_obra_assinada(detalhes,checks,faltas,p,nome,fy,unid,conv)
     v = entrada(form,"Construção • máximo |VSd| (kN)","obra/vsd")
+    # Cada sinal tem ao menos um trecho. Só a ausência explícita de ambos
+    # em toda a obra permite testar o pico de |V| sem associá-lo a um trecho.
+    if v is not None and v > 0 and all(m == 0 for m in momentos_obra):
+        aviso = ("Construção • momentos positivo e negativo nulos em todos os trechos e |VSd| maior que zero. "
+                 "Se M é nulo em toda a viga, dM/dx = V exige V nulo. Confira a precisão dos esforços "
+                 "e inclua os momentos da combinação de obra que fornece o maior |VSd|.")
+        faltas.append(aviso)
+        st.warning(aviso)
     if v is None or p is None:
         faltas.append("Construção • informar o cortante do modelo de execução.")
     if p is not None:

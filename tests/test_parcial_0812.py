@@ -26,7 +26,7 @@ class LeituraParcial(unittest.TestCase):
             self.assertIn(f"linha {ordem.index(B)+2}",erros[0])
 
     def test_sem_mesclar_picos_ambiguos(self):
-        for falha in (B, 'EL2;0;3200;6500;100;nan','EL2;1;2',A.replace('EL1','EL2')+'\n'+A.replace('EL1','EL2'),'"aspa sem fim'):
+        for falha in (B, 'EL2;0;3200;6500;100;nan','EL2;1;2','"aspa sem fim'):
             erros=[]
             regioes, cortes, _ = ler_lote(MODELO_CORTE+A+'\n'+falha,6500,pendencias=erros)
             self.assertTrue(erros)

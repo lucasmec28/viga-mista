@@ -570,10 +570,14 @@ def conferir_equilibrio(caso, apoios=None, criticas=(), internos=(), *, conv=1.,
         mensagem = (mensagem+" "+_avisar_aumento(aumentos[0])).strip()
         if len(aumentos) > 1:
             mensagem += f" Total de trechos incompatíveis com 5.4.2.4 a: {len(aumentos)}."
-    pico_nulo = (caso.largura_por_vao and caso.nulo_esq == 0 and caso.fim_positivo == caso.vao
+    # No tramo contínuo, a ausência de leituras não equivale a dois zeros.
+    apoios_nulos = caso.largura_por_vao or all(
+        apoios.get(lado, {}).get("msd") == 0 for lado in ("esquerdo", "direito"))
+    pico_nulo = (apoios_nulos and caso.nulo_esq == 0 and caso.fim_positivo == caso.vao
                  and caso.msd == 0 and v is not None and v > 0)
     if pico_nulo:
-        mensagem = ("Momento positivo máximo nulo e |VSd| maior que zero na biapoiada. "
+        vinculo = "na biapoiada" if caso.largura_por_vao else "no tramo contínuo com momentos nulos nos dois apoios"
+        mensagem = (f"Momento positivo máximo nulo e |VSd| maior que zero {vinculo}. "
                     "Sem inversão, M é nulo em todo o vão e dM/dx = V exige V nulo. "
                     "Um binário com salto de momento também contradiz esse diagrama. "
                     "Confira a combinação, a precisão dos esforços e os limites da região positiva. "

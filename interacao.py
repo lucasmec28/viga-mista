@@ -165,21 +165,18 @@ def ler_lote(conteudo, vao, *, pendencias=None):
         ordenadas[comb].append((e,d))
     if not regioes and not pendencias:
         raise ValueError("Nenhuma região positiva ELU foi informada.")
-    ambiguas = set()
     for comb, limites in ordenadas.items():
         limites.sort()
         if any(d>e+TOL for (_,d),(e,_) in zip(limites,limites[1:])):
-            avisar_linha(ValueError(f"Regiões positivas duplicadas ou sobrepostas na combinação {comb}."), pendencias)
-            ambiguas.add(comb)
-    if ambiguas:
-        # A chave (combinação, pico) pode ser ambígua. Não misture esforços de regiões sobrepostas.
-        regioes = [r for r in regioes if r[0] not in ambiguas]
-        cortes = {k:v for k,v in cortes.items() if k not in ambiguas}
-        binarios = {k for k in binarios if k[0] not in ambiguas}
+            avisar_linha(ValueError(f"Regiões positivas duplicadas ou sobrepostas na combinação {comb}. "
+                                    "Verificações provisórias por linha distinta. Corrija o CSV."), pendencias)
+    # Flexão, interação e cortante independem de como o projeto resolverá a sobreposição.
+    # Não somar esforços nem contar duas vezes uma linha idêntica.
+    regioes = list(dict.fromkeys(regioes))
     return regioes, cortes, binarios
 
 
-def verificar_lote(caso, regioes):
+def verificar_lote(caso, regioes, *, pendencias=None):
     """Refaz flexão positiva e interação com os dados de cada região, sem misturar extremos."""
     from calculo import verifica
     linhas = []
@@ -187,7 +184,8 @@ def verificar_lote(caso, regioes):
         try:
             r=verifica(replace(caso,nulo_esq=e,x_max=p,nulo_dir=d,msd=m))
         except ValueError as erro:
-            raise ValueError(f"{comb}, região {e:g}–{d:g} mm: {erro}") from erro
+            avisar_linha(ValueError(f"{comb}, região {e:g}–{d:g} mm • {erro}"), pendencias)
+            continue
         for trecho in r["interacao_trechos"]:
             linhas.append(dict(combinacao=comb,pico_mm=p,msd_kNm=m,mrd_kNm=r["mrd"],
                                qrd_kN=r["q"], fhd_kN=r["fhd"], b_efetiva_mm=r["b"],
@@ -241,6 +239,9 @@ def _ler_secao_lote(numero, row, mapa, vistas, pendencias):
     k=(comb,pico)
     if not all(map(isfinite,(pico,x,msd))) or k not in mapa:
         raise ValueError(f"Linha {numero}: use uma combinação e pico da tabela de regiões positivas.")
+    if mapa[k] is None:
+        raise ValueError(f"Linha {numero} • {comb} • o mesmo pico tem regiões conflitantes. "
+                         "Corrija as regiões para identificar a seção crítica.")
     e,d,m=mapa[k]
     if not e<x<d or not 0<=msd<=m:
         raise ValueError(f"Linha {numero}: seção fora da região positiva ou momento incompatível com o pico.")
@@ -265,7 +266,11 @@ def leituras_lote(regioes, conteudo, *, pendencias=None):
     leitor = linhas_csv(normalizar_lote(conteudo))
     if next(leitor, (0, []))[1]!=MODELO_CRITICAS.strip().split(";"):
         raise ValueError("Use o cabeçalho de seções críticas do lote.")
-    mapa={(comb,p):(e,d,m) for comb,e,p,d,m in regioes}
+    mapa = {}
+    for comb,e,p,d,m in regioes:
+        chave = (comb,p)
+        limites = (e,d,m)
+        mapa[chave] = limites if mapa.get(chave, limites) == limites else None
     res=[]
     vistas=defaultdict(list)
     for numero, row in linhas_diagnosticadas(leitor, pendencias):
@@ -286,22 +291,28 @@ def criticas_lote(caso, regioes, conteudo, mra):
     return verificar_secoes_lote(caso, regioes, leituras_lote(regioes, conteudo), mra)
 
 
-def verificar_secoes_lote(caso, regioes, leituras, mra):
+def verificar_secoes_lote(caso, regioes, leituras, mra, *, pendencias=None):
     """Calcula apenas seções positivas. A leitura nula já gerou pendência na importação."""
     from calculo import verifica, secao_critica
     if not mra or not isfinite(mra) or mra<=0:
         raise ValueError("Informe Ma,Rd para FLA e uma tabela de seções até 300 kB.")
     mapa = {(comb,p):(e,d,m) for comb,e,p,d,m in regioes}
     cache = {}
-    res = [item.copy() for item in leituras if item["msd_kNm"] > 0]
-    for item in res:
+    res = []
+    for item in leituras:
+        if item["msd_kNm"] <= 0:
+            continue
         k = item["combinacao"],item["pico_mm"]
-        if k not in cache:
-            e,d,m = mapa[k]
-            c = replace(caso,nulo_esq=e,x_max=k[1],nulo_dir=d,msd=m)
-            cache[k] = (c,verifica(c))
-        req,disp = secao_critica(*cache[k],item["secao_mm"],item["msd_kNm"],mra)
-        item.update(requeridos=req,disponiveis=disp)
+        try:
+            if k not in cache:
+                e,d,m = mapa[k]
+                c = replace(caso,nulo_esq=e,x_max=k[1],nulo_dir=d,msd=m)
+                cache[k] = (c,verifica(c))
+            req,disp = secao_critica(*cache[k],item["secao_mm"],item["msd_kNm"],mra)
+        except ValueError as erro:
+            avisar_linha(ValueError(f"{k[0]}, seção em {item['secao_mm']:g} mm • {erro}"), pendencias)
+            continue
+        res.append(dict(item, requeridos=req,disponiveis=disp))
     return res
 
 
