@@ -461,8 +461,17 @@ def conferir_cortante_obra(trecho, v, conv=1., *, incluir_parcial=False):
         # Não se presume que o maior momento positivo informado em outro
         # trecho da obra coincida com o centro deste intervalo.
         m1, mc, m2, lb = (trecho.get(k) for k in ("m1", "mcl", "m2", "lb"))
-        if None in (m1, mc, m2, lb) or lb <= 0:
+        if not lb or lb <= 0 or m1 is None:
             return None
+        if mc is None or m2 is None:
+            if not incluir_parcial or (mc is None and m2 is None):
+                return None
+            outro, fator, nome = (m2,1,"M2") if mc is None else (mc,2,"MCL")
+            dm = float(abs(racional(outro)-racional(m1)))
+            formula = ("2 |MCL − M1|" if fator==2 else "|M2 − M1|")+" / Lb"
+            return _diagrama("5.4.2.4 a • equilíbrio parcial de M1 a "+nome,
+                             formula,lb,fator*dm,fator*max(0.,dm-.001*conv),.0005,v,
+                             delta_m_max_kNm=dm,metades=[],parcial=True)
         variacoes = [abs(mc-m1), abs(m2-mc)]
         maior = max(variacoes)
         # ΔM usa duas leituras de momento. Trabalhar com Lb inteiro, para

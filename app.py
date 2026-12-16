@@ -574,7 +574,9 @@ def exibir(form):
                            "Use o mesmo número de pinos por estação. Com uma lista simples, informe no corte a posição "
                            "que abrange a menor e a maior folga de toda a viga.")
                 if not paralelo:
-                    st.caption("Se o desvio variar, informe posição e módulo do desvio em cada estação, por exemplo "
+                    st.caption("Uma lista simples considera o mesmo deslocamento em módulo e sentido. "
+                               "Se o lado ou a distância ao centro mudar, mesmo com módulos iguais, informe "
+                               "posição e módulo do desvio em cada estação, por exemplo "
                                "152,5:0 457,5:10 762,5:4. A lista substitui a posição individual do stud. "
                                "Use a mesma abertura em hF/2 nas estações. Para interagir com o aço, vale o menor QRd. "
                                "Para costura e laço, vale o maior QRd nos dois sentidos. Ver L.4.2.1.3 e Figura L.13.")

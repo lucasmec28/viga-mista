@@ -397,7 +397,8 @@ def _regioes_els(fases):
             # Um zero apenas do pós-cura não rompe a região negativa ligada ao apoio.
             if (not negativas or inicio != negativas[-1]["xf_mm"] or not negativas[-1]["aberta"]
                     or (inicio == a and total[0] >= 0)):
-                negativas.append(dict(xi_mm=inicio, curta=[], longa=[], conferir={"curta":[], "longa":[]}))
+                negativas.append(dict(xi_mm=inicio, negativa_inicio=inicio == a and total[0] < 0,
+                                      curta=[], longa=[], conferir={"curta":[], "longa":[]}))
             regiao = negativas[-1]
             regiao.update(xf_mm=fim, aberta=fim < b or total[1] < 0)
             for fase, ix in inercias.items():
@@ -418,7 +419,10 @@ def _conferir_negativas(fase, vao, negativas, apoios, numero):
         if not valores:
             continue
         a, b = regiao["xi_mm"], regiao["xf_mm"]
-        lados = [lado for lado, toca in (("esquerdo",a == 0),("direito",b == vao)) if toca]
+        # O zero de momento no apoio delimita a região. Não dá origem a
+        # uma segunda referência de inércia nem anula a do extremo oposto.
+        lados = [lado for lado, toca in (("esquerdo",a == 0 and regiao["negativa_inicio"]),
+                                         ("direito",b == vao and regiao["aberta"])) if toca]
         fontes = [apoios.get(lado) for lado in lados]
         ref = fontes[0] if fontes and len(set(fontes)) == 1 else None
         apoio = " e ".join(lados) or "região interna"

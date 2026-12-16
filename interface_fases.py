@@ -27,7 +27,7 @@ def momento(form, titulo, chave, unid, conv, minimo=0.0):
                         minimo=0.0 if not minimo else 1e-9 / conv)
 
 
-def trecho_aco(form, p, nome, fy, titulo, chave, unid, conv, msd, mesa):
+def trecho_aco(form, p, nome, fy, titulo, chave, unid, conv, msd, mesa, *, leituras=None):
     st.caption(f"Mesa comprimida neste trecho: {mesa}.")
     metodos = METODOS + ([TRACIONADA] if mesa=="inferior" else [])
     metodo = form.selectbox("Condição de estabilidade • "+titulo, ["Selecionar condição",*metodos], key=chave+"/estabilidade")
@@ -62,6 +62,8 @@ def trecho_aco(form, p, nome, fy, titulo, chave, unid, conv, msd, mesa):
             for id_,simbolo in (("m2","M2 na outra extremidade"),("mcl","MCL no centro de Lb")):
                 opt[id_] = form.momento(f"{simbolo} ({unid}, com sinal) • "+titulo,
                                         chave+"/"+id_+"/", unid, conv)
+            if leituras is not None:
+                leituras.update(opt, metodo=metodo, mesa=mesa, titulo=titulo, msd=msd)
         elif metodo == CENTRO:
             opt["cb"] = form.number_input("Cb do trecho • "+titulo, min_value=.01, value=1.0,key=chave+"/cb",
                 format="%.6f", step=.01,
@@ -191,8 +193,9 @@ def concretagem(form,p,nome,fy,unid,conv, *, confirmar_binario=None, recuperar_t
             if msd is None:
                 faltas.append(titulo+" — informar esforço ou zero.")
             elif msd > 0:
+                leituras = {}
                 try:
-                    linha = trecho_aco(form,p,nome,fy,titulo,chave,unid,conv,msd,mesa)
+                    linha = trecho_aco(form,p,nome,fy,titulo,chave,unid,conv,msd,mesa,leituras=leituras)
                 except ValueError as erro:
                     faltas.append(titulo+" — "+str(erro))
                     st.warning(str(erro))
@@ -204,6 +207,16 @@ def concretagem(form,p,nome,fy,unid,conv, *, confirmar_binario=None, recuperar_t
                     falha = _falha_local(form,chave,p,nome,fy,msd,titulo)
                     if falha:
                         checks.append(falha)
+                    if leituras:
+                        # Mesmo sem FLT calculável, as ordenadas conhecidas podem
+                        # ultrapassar a resistência local ou exigir cortante maior.
+                        diagramas_parciais.append(leituras)
+                        for campo in ("mcl","m2"):
+                            valor = leituras[campo]
+                            if valor is not None and valor < -msd:
+                                falha = _falha_local(form,chave,p,nome,fy,-valor,titulo+" • "+campo.upper())
+                                if falha:
+                                    checks.append(falha)
                     # zg e a resistência à FLT não entram no equilíbrio dos
                     # dois diagramas simples. Não atribuir MRd a este trecho.
                     lb = form.valores.get(chave+"/lb")
@@ -218,7 +231,7 @@ def concretagem(form,p,nome,fy,unid,conv, *, confirmar_binario=None, recuperar_t
                 detalhes.append(linha)
                 ref = "MRd externo • conferir método e domínio" if linha["metodo"]==EXTERNO else "5.4.2 / Anexo D"
                 checks.append((titulo,msd,linha["mrd"],"kN·m",ref))
-    conferir_obra_assinada(detalhes,checks,faltas,p,nome,fy,unid,conv)
+    conferir_obra_assinada(detalhes+diagramas_parciais,checks,faltas,p,nome,fy,unid,conv)
     v = entrada(form,"Construção • máximo |VSd| (kN)","obra/vsd")
     # Cada sinal tem ao menos um trecho. Só a ausência explícita de ambos
     # em toda a obra permite testar o pico de |V| sem associá-lo a um trecho.
@@ -300,7 +313,7 @@ def concretagem(form,p,nome,fy,unid,conv, *, confirmar_binario=None, recuperar_t
                 "e a aplicabilidade de 5.4.2.4 a na referência de fechamento. Consulte Estática de vigas, "
                 "dM/dx = V, e a NBR 8800, 5.4.3.",
                 [form.valores.get("Identificação da viga ou combinação"),
-                 form.valores.get("Vão da viga entre eixos de apoio (mm)"), nome, fy, v, detalhes])
+                 form.valores.get("Vão da viga entre eixos de apoio (mm)"), nome, fy, v, trechos_corte])
             for eq, mensagem in saltos:
                 if confirmado:
                     eq["binario_declarado"] = True
@@ -341,16 +354,22 @@ def concretagem(form,p,nome,fy,unid,conv, *, confirmar_binario=None, recuperar_t
 
 def conferir_obra_assinada(detalhes, checks, faltas, p, nome, fy, unid, conv):
     """M2 e MCL podem revelar flexão positiva omitida na lista da concretagem."""
-    maximo = max((d["msd"] for d in detalhes if d["mesa"]=="superior"), default=0.)
+    if p is None:
+        return
+    maximo = max((d["msd"] for d in detalhes if d["mesa"]=="superior" and d.get("mrd")), default=0.)
     for d in detalhes:
         if d["metodo"] != TRACIONADA:
             continue
-        campo, leitura = max((("M2",d["m2"]),("MCL",d["mcl"])),key=lambda v:v[1])
+        campo, leitura = max(((k.upper(),d[k]) for k in ("m2","mcl") if d.get(k) is not None),
+                             key=lambda v:v[1], default=("",0.))
         if leitura <= 0:
             continue
         # A tolerância de leitura serve para identificar um pico já lançado.
         # Nunca a somar à resistência conhecida do perfil ou do trecho.
-        teto = limites_locais(p, nome, fy)["teto_aco"]
+        try:
+            teto = limites_locais(p, nome, fy)["teto_aco"]
+        except ValueError:
+            continue  # A própria resistência do perfil está pendente.
         excede = leitura > teto + 1e-9
         if excede:
             trecho = d["titulo"].rsplit(" • ",1)[-1]

@@ -332,6 +332,11 @@ def geometria_nervura(c, passo_minimo=None):
                                  f"entre centros pode atingir no máximo {passo:g} mm. As aberturas precisam "
                                  "ser menores que esse valor. Confira o corte do deck, as posições reais "
                                  "dos pinos e o desvio de cada estação em relação à sua nervura.")
+            if passo is passo_minimo and c.estacoes_reais and c.desvios_estacoes is None:
+                raise ValueError(f"As aberturas da nervura devem ser menores que o passo real de {passo:g} mm. "
+                                 "A lista simples considera um deslocamento comum, no mesmo sentido. "
+                                 "Se o sentido ou a distância ao centro variar, use posição:desvio em cada "
+                                 "estação, mesmo para desvios de mesmo módulo. Confira os eixos no desenho.")
             raise ValueError(f"As aberturas da nervura devem ser menores que o passo entre duas nervuras ({passo:g} mm). Confira o corte e a modulação da fôrma.")
         if passo is not None and c.paredes_retas and largura is None and fundo is not None and topo is None:
             # L.2.6.1 b. bF pode ter sido reduzida. Trata-se de um limite
@@ -523,9 +528,11 @@ def verifica(c):
     intervalos = [x2-x1 for x1,x2 in zip(posicoes,posicoes[1:])]
     passo_min = min(intervalos, default=None)
     passo_max = max(intervalos, default=None)
+    if c.estacoes_reais and not c.paralelo and not c.eixos_projeto and fora_da_malha(posicoes, c.primeira, c.passo):
+        raise ValueError("Há estações fora da malha de nervuras adotada. Confira o primeiro eixo e o passo ou selecione as coordenadas de projeto em Conectores e registre o detalhe de montagem.")
     # O alinhamento dos pinos na malha não garante o alinhamento dos centros.
     # Com desvios por estação a mesma geometria física vale em ambos os modos.
-    conferir_centros = c.eixos_projeto or c.desvios_estacoes is not None
+    conferir_centros = bool(c.estacoes_reais) and not c.paralelo
     passo_centros = _passo_entre_nervuras(posicoes, c.desvios_estacoes) if conferir_centros else None
     desvio_nervura, folgas_nervura = geometria_nervura(c, passo_centros)
     # L.4.2.1.3. Comparar ambas as folgas antes da conversão para a tela.
@@ -571,8 +578,6 @@ def verifica(c):
         passo_fix = c.passo_fix_forma if c.fixacoes_adicionais else passo_max
         if passo_fix is not None and (not isfinite(passo_fix) or passo_fix <= 0):
             raise ValueError("Informe o maior intervalo efetivo entre as fixações da fôrma, em mm.")
-    if c.estacoes_reais and not c.paralelo and not c.eixos_projeto and fora_da_malha(posicoes, c.primeira, c.passo):
-        raise ValueError("Há estações fora da malha de nervuras adotada. Confira o primeiro eixo e o passo ou selecione as coordenadas de projeto em Conectores e registre o detalhe de montagem.")
     ne = contar(posicoes,c.nulo_esq,c.x_max,c.pinos_linha)
     nd = contar(posicoes,c.x_max,c.fim_positivo,c.pinos_linha)
     n = min(ne, nd)
