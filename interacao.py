@@ -3,6 +3,7 @@ import csv
 from dataclasses import replace
 from io import StringIO
 from fractions import Fraction
+from decimal import Decimal, localcontext
 from math import ceil, isfinite, nextafter
 from collections import defaultdict
 from bisect import bisect_left, bisect_right
@@ -38,9 +39,42 @@ def contar(ordenadas, a, b, grupo):
     return (bisect_left(ordenadas, b-TOL) - bisect_right(ordenadas, a+TOL))*grupo if b-a>2*TOL else 0
 
 
+def _forca(valor):
+    # Valores do núcleo podem conservar a fração anterior à conversão para float.
+    if hasattr(valor, "fracao"):
+        return valor.fracao
+    return Fraction(str(valor))
+
+
 def minimo_inteiro(fhd, q, minimo=1.):
     """Teto sem tolerância, com os decimais de cálculo das forças em kN."""
-    return ceil(Fraction(str(minimo)) * Fraction(str(fhd)) / Fraction(str(q)))
+    return ceil(Fraction(str(minimo)) * _forca(fhd) / _forca(q))
+
+
+def operandos_contagem(forca, resistencia):
+    """Decimais legíveis que preservam o quociente e o teto na tela e no Word."""
+    f, q = _forca(forca), _forca(resistencia)
+    razao = f/q
+    n = ceil(razao)
+    digitos = 6
+    while razao != n and round(razao, digitos) in (n-1, n):
+        digitos += 1
+    alvo = round(razao, digitos)
+    # Comparações racionais evitam a falsa igualdade perto de um inteiro.
+    # As quantidades calculadas têm magnitude limitada pelos campos da viga.
+    with localcontext() as contexto:
+        contexto.prec = max(80, digitos+24)
+        def dec(x):
+            return Decimal(x.numerator)/Decimal(x.denominator)
+        for casas in range(2, contexto.prec-8):
+            a, b = round(f, casas), round(q, casas)
+            if b > 0 and ceil(a/b) == n and round(a/b, digitos) == alvo and (razao != n or a == n*b):
+                return dec(a), dec(b), casas, dec(alvo), digitos, razao == n
+        # Se houver uma razão inteira entre dízimas, preservar a igualdade.
+        if razao == n:
+            divisor = dec(q)
+            return n*divisor, divisor, contexto.prec-8, dec(alvo), digitos, True
+        return dec(f), dec(q), contexto.prec-8, dec(alvo), digitos, False
 
 
 def resumo_interacao_completa(n_integral, grupo):
@@ -70,7 +104,7 @@ def aviso_espaco(c, trechos):
 def por_lado(e, pico, d, ne, nd, q, fhd, minimo, n_estudo=None):
     """Usa a mesma decisão inteira para os dois lados e para o lote ELU."""
     n_req = minimo_inteiro(fhd, q, minimo)
-    razao = Fraction(str(q)) / Fraction(str(fhd))
+    razao = _forca(q) / _forca(fhd)
     lados = []
     for lado,a,b,n in (("esquerdo",e,pico,ne),("direito",pico,d,nd)):
         exato = min(1, n*razao)

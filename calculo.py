@@ -1,9 +1,9 @@
 """Viga de alma cheia com região de momento positivo. Unidades internas: N, mm, MPa."""
 from dataclasses import dataclass, replace
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from fractions import Fraction
 from functools import lru_cache
-from math import ceil, floor, isfinite, pi, sqrt
+from math import ceil, floor, isfinite, sqrt
 
 from interacao import TOL, aviso_zero_interno, contar, minimo_inteiro, por_lado
 from materiais import validar_fy_armadura
@@ -225,6 +225,38 @@ def momento_plastico(p, fyd, compressao, bloco, altura_laje):
 
 def tensao_bloco_concreto(fck):
     return 0.85*min(1, (40/fck)**(1/3))*fck/GC
+
+
+# O teto da quantidade de conectores é descontínuo nos números inteiros.
+# Preservar as parcelas antes da representação binária usada nos gráficos e no JSON.
+_PI = Decimal("3.141592653589793238462643383279502884197169399375105820974944592307816")
+
+
+@lru_cache(maxsize=512)
+def _resistencias_pino(d, fu, fck, ec, rg, rp, rp_max):
+    """Parcelas em kN, com precisão estendida inclusive na raiz do concreto."""
+    with localcontext() as ctx:
+        ctx.prec = 60
+        d, fu, fck, ec, rg, rp, rp_max, gama = map(
+            lambda x: Decimal(str(x)), (d, fu, fck, ec, rg, rp, rp_max, GCS))
+        fator = _PI*d*d/(4000*gama)
+        forcas = (fator*(fck*ec).sqrt()/2, fator*rg*rp*fu, fator*rg*rp_max*fu)
+        return tuple(ValorCalculado(Fraction(x)) for x in forcas)
+
+
+def _forca_interacao(c):
+    """Força em kN a partir das cotas originais e das duas resultantes."""
+    le = racional(c.vao) if c.largura_por_vao else racional(c.fim_positivo)-racional(c.nulo_esq)
+    b = sum(min(le/8, racional(x)) for x in (c.largura_esq, c.largura_dir))
+    tc = racional(c.altura_laje)-racional(c.hf)
+    aco = racional(c.perfil.area)*racional(c.fy)/racional(GA)
+    concreto = racional(.85)*racional(c.fck)*b*tc/racional(GC)
+    if c.fck > 40:
+        with localcontext() as ctx:
+            ctx.prec = 60
+            fator = (Decimal(40)/Decimal(str(c.fck)))**(Decimal(1)/3)
+            concreto *= Fraction(fator)
+    return ValorCalculado(min(aco, concreto)/1000)
 
 
 @lru_cache(maxsize=32)
@@ -505,16 +537,14 @@ def verifica(c):
     else:
         rg = (1, 0.85, 0.70)[c.pinos_linha-1]
         rp = 0.75 if emh_min >= 50 else 0.60
-    area_pino = pi*c.diametro**2/4
-    qc = 0.5*area_pino*sqrt(c.fck*c.ec)/GCS
-    qs = rg*rp*area_pino*c.fu_pino/GCS
-    q = min(qc, qs)
     # Sem a largura real, o maior Rp possível envolve ambos os sentidos.
     rp_max = 0.75 if emh_max is None or emh_max >= 50 else 0.60
     if emh_max is not None:
         emh_max = ValorCalculado(emh_max)
-    qs_max = rg*rp_max*area_pino*c.fu_pino/GCS
-    q_max = min(qc, qs_max)
+    qc, qs, qs_max = _resistencias_pino(c.diametro, c.fu_pino, c.fck, c.ec, rg, rp, rp_max)
+    q_kN = min(qc, qs, key=racional)
+    q_max = min(qc, qs_max, key=racional)
+    q = q_kN*1000
     # Hipótese do modelo uniforme, não limite normativo para o recuo do apoio.
     # A mesma lista de posições deve dar o mesmo resultado, qualquer que seja a origem.
     recuos = (posicoes[0], c.vao-posicoes[-1])
@@ -535,8 +565,8 @@ def verifica(c):
     n = min(ne, nd)
     fyd = c.fy/GA
     tensao_bloco = tensao_bloco_concreto(c.fck)
-    fhd = min(p.area*fyd, tensao_bloco*b*tc)
-    q_kN, fhd_kN = q/1000, fhd/1000
+    fhd_kN = _forca_interacao(c)
+    fhd = fhd_kN*1000
     n_integral = minimo_inteiro(fhd_kN, q_kN)
     rho = p.rho
     eta0 = 1-E/(580*c.fy)*(0.75-0.45*rho-(0.030-0.015*rho)*c.le_positivo/1000)
@@ -612,9 +642,9 @@ def verifica(c):
         checks.append(("Diâmetro × espessura da mesa", c.diametro, 2.5*p.tf, "mm", "L.4.4.1"))
     if passo_fix is not None:
         checks.append(("Fixações da fôrma contra arrancamento", passo_fix, 450, "mm", "L.2.6.2 b"))
-    return dict(b=b, tc=tc, q=q_kN, qc=qc/1000, qs=qs/1000, rg=rg, rp=rp, ne=ne, nd=nd,
+    return dict(b=b, tc=tc, q=q_kN, qc=qc, qs=qs, rg=rg, rp=rp, ne=ne, nd=nd,
                 b_esq=b_esq, b_dir=b_dir, malha=malha,
-                emh_max=emh_max, rp_max=rp_max, qs_max=qs_max/1000, q_max=q_max/1000,
+                emh_max=emh_max, rp_max=rp_max, qs_max=qs_max, q_max=q_max,
                 desvio_nervura=desvio_nervura, folgas_nervura=folgas_nervura,
                 malha_uniforme=uniforme, passo_min=passo_min, passo_max=passo_max, passo_fix_forma=passo_fix,
                 n_total=len(posicoes)*c.pinos_linha, posicoes=posicoes, fhd=fhd_kN,

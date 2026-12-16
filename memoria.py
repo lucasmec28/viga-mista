@@ -1,5 +1,4 @@
 """Memória de cálculo em PDF e DOCX a partir dos mesmos resultados do formulário."""
-from decimal import Decimal, localcontext
 from hashlib import sha256
 from io import BytesIO
 from math import sqrt, pi
@@ -25,7 +24,7 @@ from arquivos import VERSAO
 from cortantes import resumo_cortes
 from fechamento import atende_criterio, situacao, tensoes_elasticas_positivas
 from formatacao import decimal_br, num, par, percentual, razao, faixa_tributaria_br
-from interacao import minimo_inteiro, aviso_espaco, resumo_interacao_completa
+from interacao import minimo_inteiro, operandos_contagem, aviso_espaco, resumo_interacao_completa
 from calculo import E, racional, espacamento_maximo, largura_minima_nervura
 from equacoes import (desenvolvimento, inserir_formula, inserir_criterio, utilizacao, nota_limite,
                        criterio_governante_viga, costura_calculada, nome_criterio_elu, pico_flexao_lote,
@@ -54,23 +53,9 @@ def resistencia_fla(valor):
 def contagem_pinos(fhd, qrd):
     """Conserva o teto e permite reproduzir o quociente com os números impressos."""
     n = minimo_inteiro(fhd, qrd)
-    f, q = Decimal(str(fhd)), Decimal(str(qrd))
-    with localcontext() as contexto:
-        contexto.prec = 48
-        razao = f/q
-        digitos = 6
-        # Não confundir um valor quase inteiro com um múltiplo exato.
-        while razao != n and round(razao, digitos) in (n-1, n):
-            digitos += 1
-        alvo = round(razao, digitos)
-        for casas in range(2, 17):
-            a, b = round(f, casas), round(q, casas)
-            if b > 0 and round(a/b, digitos) == alvo and minimo_inteiro(a, b) == n and (razao != n or a == n*b):
-                f_txt, q_txt = num(a, casas), num(b, casas)
-                break
-        else:
-            f_txt, q_txt = decimal_br(f), decimal_br(q)
-    valor = f"= {n}" if razao == n else f"≈ {num(alvo, digitos)}"
+    f, q, casas, alvo, digitos, inteiro = operandos_contagem(fhd, qrd)
+    f_txt, q_txt = num(f, casas), num(q, casas)
+    valor = f"= {n}" if inteiro else f"≈ {num(alvo, digitos)}"
     quantidade = "1 pino" if n == 1 else f"{n} pinos"
     texto = (f"Fhd = {f_txt} kN · QRd = {q_txt} kN por pino · Fhd/QRd {valor}. "
              f"A interação completa no caso principal exige {quantidade} por trecho antes do agrupamento.")

@@ -438,8 +438,9 @@ def negativo_misto(c, r, nome, lado, area, fys, cobr_eixo, metodo, *, cdist=None
     zx, _, _, _ = propriedades(p, nome)
     secao = secao_fissurada(c, area, cobr_eixo)
     validar_fy_armadura(fys)
-    fyd, fsd = c.fy/GA, fys/1.15
-    ts = area*fsd
+    fyd = c.fy/GA
+    ts_kn = ValorCalculado(racional(area)*racional(fys)/(racional(1.15)*1000))
+    ts = ts_kn*1000
     # L.2.4.1. Em hp, o deslocamento da LNP depende da armadura de tração.
     # Conservar as frações até verificar a posição da LNP e a compacidade.
     h = racional(p.h_plana)
@@ -455,7 +456,7 @@ def negativo_misto(c, r, nome, lado, area, fys, cobr_eixo, metodo, *, cdist=None
     mcar_exato = (racional(c.fy)*(_zx_simetrico(p, nome)-racional(p.tw)*uk**2)
                   + racional(area)*racional(fys)*braco_k)/1_000_000
     mcar = float(mcar_exato)
-    dados = dict(metodo=metodo, area=area, fys=fys, cobr_eixo=cobr_eixo, zx=zx, ts=ts/1000,
+    dados = dict(metodo=metodo, area=area, fys=fys, cobr_eixo=cobr_eixo, zx=zx, ts=ts_kn,
                  desloc=desloc, desloc_k=desloc_k, hp=hp, braco=braco, msec=msec, mcar=mcar)
     if metodo == DIST_SIMPL:
         positivo(cdist,"Cdist da tabela aplicável ao diagrama")
@@ -483,4 +484,4 @@ def negativo_misto(c, r, nome, lado, area, fys, cobr_eixo, metodo, *, cdist=None
         raise ValueError("Apoio inválido.")
     n = c.pinos_linha*sum(ini+1e-7 < x < fim-1e-7 for x in r["posicoes"])
     return dict(**dados, **secao, lam=lam, chi=chi, mrd=chi*msec, pinos=n,
-                exigidos=minimo_inteiro(ts/1000,r["q"]))
+                exigidos=minimo_inteiro(ts_kn,r["q"]))

@@ -2,6 +2,8 @@
 import ast
 from dataclasses import dataclass
 from fractions import Fraction
+from decimal import Decimal
+from interacao import minimo_inteiro, operandos_contagem
 from math import ceil, sqrt, pi, inf
 from operator import add, sub, mul, truediv, pow
 
@@ -135,6 +137,8 @@ def partes(no, valores=None, digitos=7):
         if valores is None:
             return [simbolo(no.id)]
         valor=valores[no.id]
+        if isinstance(valor, Decimal):
+            return [texto(format(valor, "f").replace(".", ","))]
         if isinstance(valor, Fraction):
             # Preservar cada operando até aplicar o teto inteiro.
             if racional(float(valor)) == valor:
@@ -237,8 +241,10 @@ def desenvolvimento(c,r,checks,meta):
     def contagem(nome,forca,unidade):
         # Usar os mesmos decimais em kN do teto da verificação, inclusive quando
         # a sequência de operações do desenvolvimento difere da do cálculo.
-        dados={k:racional(v[k]) for k in (forca,"Q_Rd")}
-        eq(nome,f"ceil({forca}/Q_Rd)",unidade,dados=dados)
+        f, q = v[forca], v["Q_Rd"]
+        a, b = operandos_contagem(f, q)[:2]
+        eq(nome,f"ceil({forca}/Q_Rd)",unidade,dados={forca:a, "Q_Rd":b},
+           resultado_exato=minimo_inteiro(f, q))
     sec("Seção efetiva e materiais")
     nota("Dimensões em mm, áreas em mm², inércias em mm⁴ e tensões em MPa. As forças resistentes são apresentadas em kN e os momentos em kN·m. Os valores exibidos são arredondados após o cálculo.")
     linhas=[
