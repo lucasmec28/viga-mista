@@ -14,6 +14,7 @@ from itertools import combinations
 from math import isfinite, sqrt, ulp
 
 from calculo import estacoes_automaticas, racional
+from cortantes import secante_diagrama
 from interacao import aviso_zero_interno
 from fases import (CENTRAL, CENTRO, DIST_SIMPL, TOPO, TRACIONADA, UNIFORME,
                    PosicaoL1Incompativel, cb_uniforme_l1, cdist_l1)
@@ -565,7 +566,7 @@ def conferir_equilibrio(caso, apoios=None, criticas=(), internos=(), *, conv=1.,
             minimo = 1000*abs(4*diagrama["m0_kNm"]*(1-(a+b)/caso.vao) + delta)/caso.vao
             dm = minimo*dx/1000
         else:
-            minimo = 1000*dm/dx
+            dx,dm,minimo = secante_diagrama(a,ma,b,mb)
         limite = 1000*max(0., dm-erro_m)/(dx+passo)
         maior_secante = max(maior_secante, minimo)
         t = dict(inicio_mm=a, fim_mm=b, delta_m_kNm=dm, v_min_kN=minimo, limite_kN=limite)

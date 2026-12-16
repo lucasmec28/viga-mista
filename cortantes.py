@@ -1,7 +1,7 @@
 """Verificação independente do cisalhamento da alma em ELU normal, por combinação."""
 from collections import defaultdict
 
-from calculo import cortante_aco
+from calculo import cortante_aco, racional
 from fechamento import atende_criterio
 from formatacao import decimal_br, par, num
 from interacao import TOL
@@ -9,6 +9,15 @@ from interacao import TOL
 ESCOPO = ("O lote verifica flexão positiva, interação dos pinos e os máximos de |VSd| informados "
           "por combinação. Sem binário, |ΔM|/Δx é um limite inferior do máximo de |VSd|. "
           "Confira separadamente os apoios, a flexão negativa e o ELS.")
+
+
+def secante_diagrama(a, ma, b, mb):
+    """Δx em mm, |ΔM| em kN·m e |ΔM|/Δx em kN. Exige duas seções distintas."""
+    # Em uma leitura próxima do apoio, um erro minúsculo em b-a pode ser
+    # amplificado pela divisão. Preserve as duas diferenças até o quociente.
+    dx = racional(b)-racional(a)
+    dm = abs(racional(mb)-racional(ma))
+    return float(dx), float(dm), float(1000*dm/dx)
 
 
 def corte_parcial(perfil, fy, vsd):
@@ -78,9 +87,9 @@ def cortes_lote(regioes, valores, binarios, locais, vrd):
         for (a,ma),(b,mb) in zip(pares,pares[1:]):
             if b-a <= TOL:
                 raise ValueError(f"{comb} • confira as posições coincidentes no lote ELU.")
-            v = 1000*abs(mb-ma)/(b-a)
+            _,dm,v = secante_diagrama(a,ma,b,mb)
             if row["secante"] is None or v>row["secante"]["minimo_kN"]:
-                row["secante"] = dict(inicio_mm=a, fim_mm=b, delta_m_kNm=abs(mb-ma), minimo_kN=v)
+                row["secante"] = dict(inicio_mm=a, fim_mm=b, delta_m_kNm=dm, minimo_kN=v)
     pendencias, checks = [], []
     for comb,row in resumo.items():
         v = row["vsd_kN"]
