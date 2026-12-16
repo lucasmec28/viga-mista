@@ -137,13 +137,15 @@ def trecho_aco(form, p, nome, fy, titulo, chave, unid, conv, msd, mesa):
 
 def _falha_local(form,chave,p,nome,fy,msd,titulo):
     """Mesmo sem MRd válido, um teto conhecido pode demonstrar uma reprovação."""
-    if p is None or form.valores.get(chave+"/estabilidade") != EXTERNO:
+    # O perfil isolado não pode resistir além do teto local, qualquer que
+    # seja o método escolhido para a estabilidade. Não inferir aprovação.
+    if p is None or msd is None:
         return None
     try:
         limites = limites_locais(p,nome,fy)
     except ValueError:
         return None
-    if "mrd_flm" not in limites or msd <= limites["teto_aco"]+1e-9:
+    if msd <= limites["teto_aco"]+1e-9:
         return None
     teto = limites["teto_aco"]
     crit = "teto da seção"

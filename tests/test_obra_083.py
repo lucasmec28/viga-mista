@@ -157,7 +157,15 @@ class ObraNaTela(unittest.TestCase):
             "Espessura da alma (mm)":6})
         dados = self.arquivo()
         self.assertTrue(any("225,679" in v for v in dados["pendente"]))
-        self.assertFalse(any("positivo" in q[0] for q in dados["construção"]))
+        # A entrada externa inválida de 250 não constitui uma resistência.
+        # A partir da revisão 0.8.19, o limite independente de 225,679 já
+        # demonstra a reprovação de 240, inclusive para mesas desiguais.
+        linha, = [q for q in dados["construção"] if "positivo" in q[0]]
+        self.assertIn("teto da seção", linha[0])
+        self.assertIn("pendente", linha[0])
+        self.assertEqual(linha[1],240.)
+        self.assertAlmostEqual(linha[2],225.679,3)
+        self.assertEqual(dados["situacao"], "REPROVADO")
 
     def test_f09_conciliacao_na_memoria_e_invalida_ao_mudar_a_fase(self):
         self.campo("Especificação do aço", "text_input").set_value("Aço de teste / R01")
