@@ -465,7 +465,7 @@ def limite_estacoes(c, inicio, fim):
     return limite
 
 
-def verifica(c, *, parcial_sem_vsd=False):
+def verifica(c, *, parcial_sem_vsd=False, interacao_sem_msd=False):
     validar_fy_perfil(c.fy)
     p = c.perfil
     p.validar()
@@ -482,7 +482,10 @@ def verifica(c, *, parcial_sem_vsd=False):
         raise ValueError("O concreto de densidade normal requer fck de 20 a 50 MPa (NBR 8800:2024, 4.6.3.1).")
     if not 0 < c.x_max < c.vao or (not c.estacoes_reais and c.primeira >= c.vao):
         raise ValueError("Confira a posição do primeiro pino e a seção de M máximo.")
-    cotas = (c.largura_esq, c.largura_dir, c.msd, c.emh)
+    cotas = (c.largura_esq, c.largura_dir, c.emh)
+    sem_msd = interacao_sem_msd and c.exige_completa and c.msd is None
+    if not sem_msd:
+        cotas += (c.msd,)
     if c.vsd is not None or not parcial_sem_vsd:
         cotas += (c.vsd,)
     if any(v is None or not isfinite(v) for v in cotas):
@@ -598,6 +601,8 @@ def verifica(c, *, parcial_sem_vsd=False):
         comp = ValorCalculado(fhd if pinos >= n_integral else min(pinos*q, fhd))
         bloco = comp/(tensao_bloco*b)
         mrd = momento_plastico(p, fyd, comp, bloco, c.altura_laje)
+        if sem_msd:
+            return bloco, mrd, None  # Só a interação completa independe de MSd.
         cr = max(0.7, c.msd/mrd)
         eta_min = min(1, max(0.4*cr*(1+0.8*rho), (1 if c.escorada else 0.85)*cr**2*eta0))
         return bloco, mrd, eta_min
@@ -629,6 +634,8 @@ def verifica(c, *, parcial_sem_vsd=False):
         ("Altura instalada mínima", 4*c.diametro, c.altura_pino, "mm", "L.4.1"),
         ("Altura instalada × comprimento comercial", c.altura_pino, c.comprimento_comercial, "mm", "Geometria"),
     ]
+    if sem_msd:
+        checks.pop(0)
     if c.vsd is not None:
         checks.insert(1, ("Cortante vertical", c.vsd, vrd, "kN", "L.3 / 5.4.3"))
     maximo_eixos = espacamento_maximo(c.altura_laje, c.paralelo)

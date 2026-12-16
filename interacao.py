@@ -221,7 +221,7 @@ def verificar_lote(caso, regioes, *, pendencias=None):
     linhas = []
     for comb,e,p,d,m in regioes:
         try:
-            r=verifica(replace(caso,nulo_esq=e,x_max=p,nulo_dir=d,msd=m))
+            r=verifica(replace(caso,nulo_esq=e,x_max=p,nulo_dir=d,msd=m),parcial_sem_vsd=True)
         except ValueError as erro:
             avisar_linha(ValueError(f"{comb}, região {e:g}–{d:g} mm • {erro}"), pendencias)
             continue
@@ -372,7 +372,7 @@ def verificar_secoes_lote(caso, regioes, leituras, mra, *, pendencias=None):
             if k not in cache:
                 e,d,m = mapa[k]
                 c = replace(caso,nulo_esq=e,x_max=k[1],nulo_dir=d,msd=m)
-                cache[k] = (c,verifica(c))
+                cache[k] = (c,verifica(c,parcial_sem_vsd=True))
             req,disp = secao_critica(*cache[k],item["secao_mm"],item["msd_kNm"],mra)
         except ValueError as erro:
             avisar_linha(ValueError(f"{k[0]}, seção em {item['secao_mm']:g} mm • {erro}"), pendencias)

@@ -1353,11 +1353,21 @@ def exibir(form):
                 eixos_projeto=eixos_projeto, paredes_retas=not especial,
                 desvios_estacoes=desvios_estacoes if estacoes else None) if p is not None else None
 
+    def verificacoes_principais(r):
+        """Mesmos critérios por trecho com ou sem leitura do cortante."""
+        checks = [q for q in r["checks"] if q[0]!="Grau mínimo de interação"]
+        if folgas_solda:
+            checks.extend(folgas_solda)
+        checks.extend((f"Interação mínima • trecho {t['lado']} (caso principal)",t["minimo"],t["eta"],
+                       "fração",REF_INTERACAO) for t in r["interacao_trechos"])
+        return checks
+
     def resultado_parcial(motivo, avisar=st.info):
         """As verificações já exibidas em Esforços e fases continuam válidas."""
         pendentes = list(dict.fromkeys([motivo, *faltas]))
         # A alma do perfil pode ser verificada antes de definir laje, fixações e fu do pino.
         corte, dados_parciais, eq_parcial = [], [], None
+        regioes, secoes, lote_parcial, trechos_parciais = [], [], [], []
         if not erro_fy and p is not None:
             try:
                 resistencia, corte = corte_parcial(p,fy,vsd)
@@ -1390,21 +1400,62 @@ def exibir(form):
         # momento da seção mista com dados incompletos de pinos ou laje.
         negativos_parciais, aco_parcial, mistos_parciais = [], [], []
         if caso is not None and not erro_fy:
-            diagrama = None not in (msd,xmax,ze,zd) and 0<=ze<xmax<zd<=vao
+            limites = None not in (xmax,ze,zd) and 0<=ze<xmax<zd<=vao
+            diagrama = msd is not None and limites
             secao = None
-            if (diagrama and vsd is None and fu is not None and bf is not None
-                    and not falta_largura_mh and emh is not None and not erro_estacoes):
+            dados_secao = (fu is not None and bf is not None and not falta_largura_mh
+                           and emh is not None and emh>=0 and not erro_estacoes)
+            if dados_secao and regioes:
+                erros = []
+                lote_parcial = verificar_lote(caso,regioes,pendencias=erros)
+                for t in lote_parcial:
+                    nome_trecho = f"{t['combinacao']} ({t['lado']})"
+                    if not t["atende"]:
+                        mistos_parciais.append(("Interação mínima • "+nome_trecho,
+                                               t["minimo"],t["eta"],"fração",REF_INTERACAO))
+                    if t["msd_kNm"] > t["mrd_kNm"]+1e-9:
+                        mistos_parciais.append(("Momento positivo • "+nome_trecho,
+                                               t["msd_kNm"],t["mrd_kNm"],"kN·m","L.2.3.1.1"))
+                if secoes and mra:
+                    for s in verificar_secoes_lote(caso,regioes,secoes,mra,pendencias=erros):
+                        if s["requeridos"] > s["disponiveis"]:
+                            mistos_parciais.append((f"Seção crítica • {s['combinacao']} · x = {decimal_br(s['secao_mm'])} mm",
+                                                   s["requeridos"],s["disponiveis"],"un.","L.4.3.1"))
+                pendentes.extend("Seção mista do lote • "+msg for msg in erros)
+            if (dados_secao and limites and (msd is not None or completa)
+                    and (vsd is None or msd is None)):
                 try:
-                    secao = verifica(caso,parcial_sem_vsd=True)
+                    secao = verifica(caso,parcial_sem_vsd=True,interacao_sem_msd=True)
                 except ValueError as erro:
                     pendentes.append("Seção mista • "+str(erro))
                 else:
-                    mistos_parciais.extend(q for q in secao["checks"] if q[0]=="Momento positivo")
+                    trechos_parciais = secao["interacao_trechos"]
+                    mistos_parciais.extend(q for q in verificacoes_principais(secao) if q[0]!="Cortante vertical")
+                    for x,m in criticas:
+                        if not m or msd is None:
+                            continue
+                        try:
+                            req,disp = secao_critica(caso,secao,x,m,mra)
+                            mistos_parciais.append((f"Conectores até x = {decimal_br(x,0)} mm",req,disp,"un.","L.4.3.1"))
+                        except ValueError as erro:
+                            pendentes.append(str(erro))
+                    if bordas and dist_borda is not None:
+                        mistos_parciais.append(("Borda • distância do stud",6*caso.diametro,dist_borda,"mm","L.1.3.7"))
+                        if laco and fy_laco in ARMADURAS:
+                            _,linhas_laco = calcular_laco(secao["q_max"],*laco)
+                            mistos_parciais.extend(linhas_laco)
+                    if (costura and secao["malha"]["uniforme"] and (not lote_elu or lote_parcial)
+                            and fys in ARMADURAS and not massa_invalida):
+                        try:
+                            linhas_costura,_ = envoltoria_costura(caso,secao,at_metro,fys,dens,lote_parcial)
+                            mistos_parciais.extend(linhas_costura)
+                        except ValueError as erro:
+                            pendentes.append("Costura d-d • "+str(erro))
             for lado, entrada_apoio in apoios.items():
                 aco_apoio = entrada_apoio.get("aco") or {}
                 mista = "mista" in entrada_apoio
-                if mista and secao is None:
-                    mistos_parciais.extend(falhas_apoio_pendente(caso,None,nome,lado,entrada_apoio))
+                if mista and (secao is None or not diagrama):
+                    mistos_parciais.extend(falhas_apoio_pendente(caso,secao,nome,lado,entrada_apoio))
                     continue
                 if not (mista or aco_apoio or entrada_apoio.get("falha_local")):
                     continue
@@ -1422,6 +1473,8 @@ def exibir(form):
                 else:
                     (mistos_parciais if mista else negativos_parciais).extend(linhas)
                     if detalhe:
+                        if detalhe.get("limite_cb"):
+                            pendentes.append(detalhe["origem_cb"])
                         aco_parcial.append(detalhe)
         status = situacao(checks_obra + checks_internos + corte + negativos_parciais + mistos_parciais,
                           pendentes, verificacoes_externas)
@@ -1445,6 +1498,7 @@ def exibir(form):
                          "equilibrio_elu":eq_parcial, "cortantes_lote":dados_parciais, "escopo_lote":ESCOPO if lote_elu else None,
                          "apoios_aco_parciais":negativos_parciais,
                          "flexao_mista_parcial":mistos_parciais,
+                         "interacao_parcial_por_trecho":trechos_parciais, "interacao_lote_parcial":lote_parcial,
                          "resistências_por_trecho":detalhes_fases + detalhes_internos + aco_parcial})
 
     if erro_fy:
@@ -1509,11 +1563,7 @@ def exibir(form):
                     st.warning("Interação completa não atingida no caso principal. A resistência e a rigidez exibidas abaixo são as do arranjo parcial informado, apenas para diagnóstico.")
             else:
                 verificacoes_externas.append("Modo Estudo • resultados não constituem fechamento de projeto.")
-            checks = [q for q in r["checks"] if q[0]!="Grau mínimo de interação"]
-            if folgas_solda:
-                checks.extend(folgas_solda)
-            checks.extend((f"Interação mínima • trecho {t['lado']} (caso principal)",t["minimo"],t["eta"],
-                           "fração",REF_INTERACAO) for t in r["interacao_trechos"])
+            checks = verificacoes_principais(r)
             lote = []
             regioes_lote = []
             locais_lote = []

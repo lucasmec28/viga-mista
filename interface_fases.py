@@ -822,6 +822,10 @@ def resultados_apoio(c,r,nome,lado,entrada,apoios=None,unid="kN·m",conv=1.,*,le
                    f"o teto de {maximo} para {leituras_txt}. "
                    "Usou-se Cb = 1,00 para diagnóstico. Adote 1,00 ou confira os três quartos e "
                    "o máximo em módulo no mesmo Lb pela ABNT NBR 8800, 5.4.2.3 a.")
+            limite = resistencia_aco(c.perfil,nome,c.fy,CENTRO,lb=dados["lb"],cb=teto["teto"])["mrd"]
+            teto["teto_mrd_kNm"] = limite
+            msg += (f" Mesmo no teto de Cb, a resistência fica limitada a {_numero(limite,6)} kN·m."
+                    " A resistência com Cb unitário é apenas informativa até a correção.")
             dados = dict(calculo, limite_cb=teto, origem_cb=msg)
         comprimento_negativo = c.nulo_esq if lado == "esquerdo" else c.vao-c.fim_positivo
         if dados["lb"] > comprimento_negativo:
@@ -839,5 +843,12 @@ def resultados_apoio(c,r,nome,lado,entrada,apoios=None,unid="kN·m",conv=1.,*,le
     ref = "L.2.4 / L.2.5" if "mista" in entrada else "L.1.1.2 d / 5.4.2"
     if dados.get("metodo")==EXTERNO:
         ref = "MRd externo • conferir método e domínio"
-    checks.append((titulo,msd,dados["mrd"],"kN·m",ref))
+    if dados.get("limite_cb"):
+        # A resistência com Cb unitário é um diagnóstico. Somente um
+        # excesso sobre o teto prova reprovação sem as ordenadas reais.
+        limite = dados["limite_cb"]["teto_mrd_kNm"]
+        if msd > limite+1e-9:
+            checks.append((titulo+" • limite sem binário intermediário",msd,limite,"kN·m",ref))
+    else:
+        checks.append((titulo,msd,dados["mrd"],"kN·m",ref))
     return checks,dados
