@@ -66,7 +66,25 @@ def extremo_oposto(lado, dados, apoios, vao, ze, xmax, zd, msd, vsd, conv):
     return x, dados.get("m_extremo"), "leitura do modelo"
 
 
-def cb_do_trecho(lado, dados, apoios, vao, ze, xmax, zd, msd):
+def _pontos_cb(vao, me, md, ze, xmax, zd, msd, vsd, leituras=()):
+    """Leituras da mesma combinação, com sinais, apenas no modelo sem saltos.
+
+    Sem inferir o diagrama se o equilíbrio geral já exigir justificativa
+    de um salto. A resolução é a mesma do caso contínuo em kN e kN·m.
+    Uma diferença dentro da resolução não pode desligar a conferência.
+    """
+    if vsd is None or not isfinite(vsd) or vsd <= 0:
+        return ()
+    pontos = [(0.,-me), (ze,0.), (xmax,msd), (zd,0.), (vao,-md)]
+    pontos.extend(leituras)
+    pontos = sorted(set(pontos))
+    if any(abs(n-m) > (vsd+.0005+1e-9)*(y-x+.001)/1000 + .001
+           for (x,m),(y,n) in zip(pontos,pontos[1:])):
+        return ()
+    return pontos
+
+
+def cb_do_trecho(lado, dados, apoios, vao, ze, xmax, zd, msd, *, vsd=None, leituras=(), internos=()):
     """Apoios, zeros e pico podem determinar os três quartos de Lb."""
     calculado = controle_cb_l1(lado,dados,apoios,vao,msd)
     if calculado or dados.get("metodo") != CENTRO:
@@ -77,26 +95,68 @@ def cb_do_trecho(lado, dados, apoios, vao, ze, xmax, zd, msd):
             or not 0 <= ze < xmax < zd <= vao or msd <= 0):
         return None
     a,b = (0.,lb) if lado=="esquerdo" else (vao-lb,vao)
-    # Sem interpolação. A única trinca de pontos interiores conhecida por
-    # construção consiste em zero, máximo positivo e segundo zero.
-    if any(abs(a+lb*i/4-x) > 1e-7 for i,x in enumerate((ze,xmax,zd),1)):
+    extras = _leituras(vao,apoios,ze,zd,msd,leituras,internos)
+    pares = [(x,m) for _,x,m in extras]
+    # A mesma combinação vale para os dois apoios. Um MCL lançado na
+    # verificação da mesa livre pode ser o MB do outro extremo.
+    pontos = sorted(set([(0.,-me),(ze,0.),(xmax,msd),(zd,0.),(vao,-md)] + pares))
+    referencias = _pontos_cb(vao,me,md,ze,xmax,zd,msd,vsd,pares)
+    vmax = vsd if referencias else None
+    # Um ponto só é determinado no interior de uma secante se a variação
+    # total exigir |V| máximo em todo o intervalo. Aceitam-se vários desses
+    # intervalos contíguos, mesmo quando Lb atravessa um zero ou o pico.
+    def momento(x):
+        lidos = {m for pos,m in pontos if abs(x-pos) <= 1e-7}
+        if lidos:
+            return lidos.pop() if len(lidos)==1 else None
+        for (u,mu),(v,mv) in zip(referencias,referencias[1:]):
+            if u < x < v and abs(abs(mv-mu)-vmax*(v-u)/1000) <= 1e-10:
+                return mu+(mv-mu)*(x-u)/(v-u)
         return None
-    m = md if lado=="direito" else me
-    oposto = (me if lado=="direito" else md) if lb==vao else dados.get("m_extremo")
-    if oposto is None:
+
+    xs = [a+lb*i/4 for i in (1,2,3)]
+    quartos = [momento(x) for x in xs]
+    if None in quartos:
         return None
-    maximo = max(m,oposto,msd)
-    cb = 12.5*maximo/(2.5*maximo+4*msd)
-    return dict(inicio_mm=a,fim_mm=b,ma_kNm=0.,mb_kNm=msd,mc_kNm=0.,
-                mmax_kNm=maximo,cb_calculado=cb,cb_informado=dados["cb"],
-                cb_adotado=min(cb,dados["cb"]),fonte="zeros e pico informados nos quartos de Lb")
+    ma,mb,mc = map(abs,quartos)
+    superior = _limite_momento_cb(a,b,ze,zd,me,msd,md,vmax)
+    valores = [abs(m) for x,m in pontos if a <= x <= b]
+    valores.extend(abs(m) for m in [momento(a),momento(b)] if m is not None)
+    maximo = max(ma,mb,mc,*valores)
+    if maximo <= 0 or abs(maximo-superior) > 1e-9:
+        return None
+    if all(abs(x-pos)<=1e-7 for x,pos in zip(xs,(ze,xmax,zd))):
+        fonte = "zeros e pico informados nos quartos de Lb"
+    elif any(not any(abs(x-pos)<=1e-7 for pos,_ in pontos) for x in xs):
+        fonte = ("momento linear nos intervalos sem binário que atingem "
+                 f"|ΔM|/Δx = |VSd| máximo = {_numero(vsd,6)} kN")
+    else:
+        fonte = "ordenadas do mesmo diagrama nos quartos de Lb, incluindo as leituras de estabilidade"
+    cb = 12.5*maximo/(2.5*maximo+3*ma+4*mb+3*mc)
+    return dict(inicio_mm=a, fim_mm=b, ma_kNm=ma, mb_kNm=mb, mc_kNm=mc,
+                mmax_kNm=maximo, cb_calculado=cb, cb_informado=dados["cb"],
+                cb_adotado=min(cb,dados["cb"]), vsd_kN=vmax, fonte=fonte)
 
 
-def limite_cb_parcial(lado, dados, apoios, vao, ze, xmax, zd, msd, leituras=()):
+def _limite_momento_cb(a, b, ze, zd, me, msd, md, vsd):
+    """Máximo possível por região interceptada, restringindo o pico a Lb.
+
+    De cada zero, |M(x)| não pode ultrapassar |V|max vezes a distância.
+    A maior distância válida, lado a lado, limita toda a parte de Lb
+    dentro de cada região. Na região positiva valem ambos os zeros.
+    """
+    if vsd is not None:
+        me = min(me, vsd*max(0.,ze-a)/1000)
+        md = min(md, vsd*max(0.,b-zd)/1000)
+        msd = min(msd, vsd*max(0.,min(b-ze,zd-a))/1000)
+    return max(msd if a < zd and b > ze else 0., me if a < ze else 0., md if b > zd else 0.)
+
+
+def limite_cb_parcial(lado, dados, apoios, vao, ze, xmax, zd, msd, leituras=(), *, vsd=None, internos=()):
     """Teto necessário de Cb por 5.4.2.3 a, sem inventar ordenadas.
 
-    O modelo tem máximos negativos nos apoios. O máximo global em módulo
-    limita superiormente o do trecho. Como a expressão é crescente em
+    O modelo tem máximos negativos nos apoios. Os máximos em módulo das
+    regiões alcançadas limitam superiormente o do trecho. Como a expressão é crescente em
     Mmáx e decrescente nas ordenadas em módulo, omitir as desconhecidas
     apenas dá um teto. Esse teto não é um fator de projeto.
     """
@@ -108,9 +168,16 @@ def limite_cb_parcial(lado, dados, apoios, vao, ze, xmax, zd, msd, leituras=()):
             or not 0 <= ze < xmax < zd <= vao or msd <= 0):
         return None
     a = 0. if lado == "esquerdo" else vao-lb
-    pontos = [(xmax,msd)] + [(x,m) for x,m in leituras if ze<x<zd and 0<=m<=msd]
-    mmax = max(me, md, msd)
-    conhecidos = {}
+    pares = [(x,m) for _,x,m in _leituras(vao,apoios,ze,zd,msd,leituras,internos)]
+    pontos = [(xmax,msd)] + [(x,abs(m)) for x,m in pares]
+    # A hipótese do formulário é que os máximos negativos ocorram nos
+    # apoios. Não usar, p.ex., o momento do apoio oposto para inflar o
+    # limite de um trecho inteiramente contido na primeira região.
+    referencias = _pontos_cb(vao,me,md,ze,xmax,zd,msd,vsd,pares)
+    mmax = _limite_momento_cb(a,a+lb,ze,zd,me,msd,md,vsd if referencias else None)
+    if not mmax:
+        return None
+    conhecidos, minimos = {}, {}
     parcela = 0.
     for i,(chave,peso) in enumerate((("MA",3),("MB",4),("MC",3)),1):
         x = a+lb*i/4
@@ -119,6 +186,14 @@ def limite_cb_parcial(lado, dados, apoios, vao, ze, xmax, zd, msd, leituras=()):
                 conhecidos[chave]=m
                 parcela += peso*m
                 break
+        else:
+            # Da desigualdade triangular, |M(x)| >= |M(p)| − |V|max |x−p|.
+            # Só um limite necessário. Não há interpolação entre leituras.
+            if referencias:
+                minimo = max(abs(m)-vsd*abs(x-pos)/1000 for pos,m in referencias)
+                if minimo > 1e-10:
+                    minimos[chave] = minimo
+                    parcela += peso*minimo
     if not parcela:
         return None
     teto = 12.5*mmax/(2.5*mmax+parcela)
@@ -126,7 +201,9 @@ def limite_cb_parcial(lado, dados, apoios, vao, ze, xmax, zd, msd, leituras=()):
         return None
     return dict(cb_informado=dados["cb"], teto=teto, cb_adotado=1.,
                 momentos_conhecidos=conhecidos, soma_ponderada=parcela,
-                maximo_global_kNm=mmax, inicio_mm=a, fim_mm=a+lb)
+                momentos_minimos=minimos, vsd_kN=vsd,
+                maximo_global_kNm=max(me,md,msd), maximo_limite_kNm=mmax,
+                inicio_mm=a, fim_mm=a+lb)
 
 
 def ordenada_l1(local, x, lido, apoios, vao, ze, xmax, zd, msd, conv):
@@ -177,18 +254,11 @@ def aviso_ordenada(d, conv):
             "Confira no Robot a posição desde o apoio esquerdo, o sinal e a combinação.")
 
 
-def _pontos(caso, apoios, criticas, internos):
-    ze, zd = caso.nulo_esq, caso.fim_positivo
-    pontos = [(ze, 0.), (caso.x_max, caso.msd), (zd, 0.)]
+def _leituras(vao, apoios, ze, zd, msd, criticas, internos):
+    """Um único conjunto de ordenadas assinadas para o equilíbrio e o Cb."""
     leituras = []
-    for lado, x, sentido in (("esquerdo", 0., 1), ("direito", caso.vao, -1)):
+    for lado, x, sentido in (("esquerdo", 0., 1), ("direito", vao, -1)):
         apoio = apoios.get(lado, {})
-        # No tramo contínuo, não assumir M = 0 para um apoio ainda em branco.
-        m = apoio.get("msd")
-        if m is not None:
-            pontos.append((x, -m))
-        elif caso.largura_por_vao:  # biapoiada, inclusive com inversão interna
-            pontos.append((x, 0.))
         aco = apoio.get("aco") or {}
         if aco.get("metodo") in (CENTRO,TOPO) and aco.get("m_extremo") is not None:
             leituras.append((f"Apoio {lado} • extremo de Lb",x+sentido*aco["lb"],-aco["m_extremo"]))
@@ -204,7 +274,22 @@ def _pontos(caso, apoios, criticas, internos):
                          ("MCL interno", (a+b)/2, trecho["mcl"])))
     # A validação da seção crítica sinaliza as ordenadas fora do domínio.
     # Uma seção inválida não elimina a checagem entre os demais pontos.
-    leituras.extend(("Seção crítica", x, m) for x, m in criticas if ze < x < zd and 0 <= m <= caso.msd)
+    leituras.extend(("Seção crítica", x, m) for x, m in criticas if ze < x < zd and 0 <= m <= msd)
+    return [(t,x,m) for t,x,m in leituras if m is not None and isfinite(m) and 0 <= x <= vao]
+
+
+def _pontos(caso, apoios, criticas, internos):
+    ze, zd = caso.nulo_esq, caso.fim_positivo
+    pontos = [(ze, 0.), (caso.x_max, caso.msd), (zd, 0.)]
+    leituras = _leituras(caso.vao, apoios, ze, zd, caso.msd, criticas, internos)
+    for lado, x in (("esquerdo", 0.), ("direito", caso.vao)):
+        apoio = apoios.get(lado, {})
+        # No tramo contínuo, não assumir M = 0 para um apoio ainda em branco.
+        m = apoio.get("msd")
+        if m is not None:
+            pontos.append((x, -m))
+        elif caso.largura_por_vao:  # biapoiada, inclusive com inversão interna
+            pontos.append((x, 0.))
     pontos.extend((x, m) for _, x, m in leituras)
     validos = {(x, m) for x, m in pontos if m is not None and isfinite(m) and 0 <= x <= caso.vao}
     return sorted(validos), [(local,x,m) for local,x,m in leituras if (x,m) in validos]
@@ -373,14 +458,49 @@ def conferir_cortante_obra(trecho, v, conv=1., *, incluir_parcial=False):
                      fator*m, fator*max(0., m-.0005*conv), .0005, v, msd_kNm=m, fator=fator)
 
 
-def conferir_equilibrio(caso, apoios=None, criticas=(), internos=(), *, conv=1.):
+def conflito_cargas_l1(apoios, cargas_concentradas):
+    """A confirmação de qualquer apoio vale para a combinação principal inteira."""
+    if cargas_concentradas and _uniforme_confirmada(apoios):
+        return ("Cdist • A carga uniforme da Tabela L.1 é incompatível com a força concentrada "
+                "declarada no caso principal, mesmo no pico ou com momento igual ao da parábola. "
+                "Confira a combinação. Se houver força concentrada, use Mcr com distorção "
+                "para o carregamento real (ABNT NBR 8800, L.2.5).")
+    return ""
+
+
+def conferir_equilibrio(caso, apoios=None, criticas=(), internos=(), *, conv=1.,
+                        cargas_concentradas=False):
     """Recebe um Caso já validado e leituras do mesmo diagrama, em mm, kN e kN·m.
 
     Os momentos de apoio vêm em módulo. As ordenadas nos travamentos já têm
-    sinal. Retorna somente dados serializáveis e nunca substitui o VSd adotado.
+    sinal. As leituras em criticas não identificam o tipo de ação. Declare em
+    cargas_concentradas se há força pontual nesta combinação, inclusive no pico.
+    Retorna somente dados serializáveis e nunca substitui o VSd adotado.
     """
     apoios = apoios or {}
     pontos, leituras = _pontos(caso, apoios, criticas, internos)
+    # Só a declaração de carga uniforme permite reconstruir a parábola.
+    uniforme = not caso.largura_por_vao and _uniforme_confirmada(apoios)
+    diagrama = None
+    posicao_incompativel = ""
+    conflito_cargas = conflito_cargas_l1(apoios, cargas_concentradas) if uniforme else ""
+    if uniforme:
+        try:
+            diagrama = _uniforme_l1(caso, apoios, conv, leituras)
+        except PosicaoL1Incompativel as erro:
+            posicao_incompativel = str(erro)
+        except ValueError:
+            # resultados_apoio já registra a pendência da Tabela L.1. Não
+            # extrapolar o método quando faltam apoios ou o diagrama diverge.
+            pass
+    divergencias = []
+    if diagrama:
+        ordenadas = [ordenada_l1(local, x, lido, apoios, caso.vao, caso.nulo_esq, caso.x_max,
+                                 caso.fim_positivo, caso.msd, conv) for local,x,lido in leituras]
+        diagrama["ordenadas"] = [d for d in ordenadas if d is not None]
+        divergencias = [d for d in diagrama["ordenadas"] if d["bloqueia"]]
+        diagrama["secantes_parabola"] = not (divergencias or conflito_cargas)
+        delta = apoios["esquerdo"]["msd"] - apoios["direito"]["msd"]
     # As entradas do caso biapoiado têm duas casas e as do contínuo, três.
     # Reserva de meia unidade da última casa por leitura (dois M, dois x, um V).
     passo = .01 if caso.largura_por_vao else .001
@@ -399,31 +519,20 @@ def conferir_equilibrio(caso, apoios=None, criticas=(), internos=(), *, conv=1.)
             continue
         # Conferir também pares não adjacentes. Assim, o arredondamento de
         # várias seções próximas não se acumula para encobrir um excesso.
-        minimo = 1000*dm/dx
+        if diagrama and diagrama["secantes_parabola"]:
+            # O zero pode vir arredondado ao mm e a contenção a 0,001 mm.
+            # Na parábola validada, a secante é a derivada no ponto médio.
+            # Evita dividir diferenças de leituras arredondadas por dx ínfimo.
+            minimo = 1000*abs(4*diagrama["m0_kNm"]*(1-(a+b)/caso.vao) + delta)/caso.vao
+            dm = minimo*dx/1000
+        else:
+            minimo = 1000*dm/dx
         limite = 1000*max(0., dm-erro_m)/(dx+passo)
         t = dict(inicio_mm=a, fim_mm=b, delta_m_kNm=dm, v_min_kN=minimo, limite_kN=limite)
         if j == i+1:
             trechos.append(t)
         if critico is None or (limite, minimo) > (critico["limite_kN"], critico["v_min_kN"]):
             critico = t
-    # A confirmação em qualquer apoio vale para o tramo inteiro. Sem ela,
-    # nem a posição dos zeros nem a simetria do pico provam carga uniforme.
-    uniforme = not caso.largura_por_vao and _uniforme_confirmada(apoios)
-    diagrama = None
-    posicao_incompativel = ""
-    if uniforme:
-        try:
-            diagrama = _uniforme_l1(caso, apoios, conv, leituras)
-        except PosicaoL1Incompativel as erro:
-            posicao_incompativel = str(erro)
-        except ValueError:
-            # resultados_apoio já registra a pendência da Tabela L.1. Não
-            # extrapolar o método quando faltam apoios ou o diagrama diverge.
-            pass
-    if diagrama:
-        ordenadas = [ordenada_l1(local, x, lido, apoios, caso.vao, caso.nulo_esq, caso.x_max,
-                                 caso.fim_positivo, caso.msd, conv) for local,x,lido in leituras]
-        diagrama["ordenadas"] = [d for d in ordenadas if d is not None]
     mensagem = ""
     if diagrama and diagrama["bloqueia"]:
         mensagem = diagrama["mensagem"]
@@ -439,16 +548,18 @@ def conferir_equilibrio(caso, apoios=None, criticas=(), internos=(), *, conv=1.)
                     "da mesma combinação. Evite misturar extremos de envoltórias.")
         if not uniforme:
             mensagem += " Se houver binário aplicado, documente o equilíbrio do trecho."
-    if diagrama:
-        divergencias = [d for d in diagrama["ordenadas"] if d["bloqueia"]]
-        if divergencias:
-            mensagem = (mensagem+" "+aviso_ordenada(divergencias[0],conv)).strip()
-            if len(divergencias)>1:
-                mensagem += f" Total de leituras incompatíveis: {len(divergencias)}."
-            diagrama.update(bloqueia=True, mensagem=mensagem)
+    if divergencias:
+        mensagem = (mensagem+" "+aviso_ordenada(divergencias[0],conv)).strip()
+        if len(divergencias)>1:
+            mensagem += f" Total de leituras incompatíveis: {len(divergencias)}."
+        diagrama.update(bloqueia=True, mensagem=mensagem)
     if posicao_incompativel:
         mensagem = posicao_incompativel
-    elif uniforme and mensagem:
+    if conflito_cargas:
+        mensagem = (conflito_cargas+" "+mensagem).strip()
+        if diagrama:
+            diagrama.update(bloqueia=True, mensagem=mensagem)
+    elif uniforme and mensagem and not posicao_incompativel:
         mensagem += (" A carga uniforme da Tabela L.1 exclui binários intermediários. "
                      "Para outro diagrama, informe Mcr com distorção.")
     # Com carga uniforme declarada, a parábola exata já conferiu cada
@@ -462,5 +573,5 @@ def conferir_equilibrio(caso, apoios=None, criticas=(), internos=(), *, conv=1.)
     return dict(v_informado_kN=v, v_min_kN=max(secante, diagrama["v_min_kN"] if diagrama else 0.),
                 v_secante_kN=secante, diagrama=diagrama, bloqueia=bool(mensagem) and uniforme,
                 tolerancia_v_kN=passo/2, critico=critico, pontos=[dict(x_mm=x, m_kNm=m) for x,m in pontos],
-                trechos=trechos, aumentos_cortante=aumentos,
+                trechos=trechos, aumentos_cortante=aumentos, cargas_concentradas=bool(cargas_concentradas),
                 exige_justificativa=bool(mensagem) and not uniforme, mensagem=mensagem)

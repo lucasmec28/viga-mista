@@ -7,13 +7,22 @@ from fases import limite_fla
 
 def faixa_pino(hf, altura, comercial, cobrimento, diametro=19.):
     """Intervalo da altura instalada e uma referência arredondada, quando couber."""
-    minimo = max(4*diametro, hf+40.)
-    maximo = min(comercial, altura-max(10., cobrimento))
+    minimo = max(4*racional(diametro), racional(hf)+40)
+    maximo = min(racional(comercial), racional(altura)-max(10, racional(cobrimento)))
     sugestao = None
     if minimo <= maximo:
         a, b = ceil(minimo/5), floor(maximo/5)
-        sugestao = (minimo+maximo)/2 if b<a else 5*min(b,max(a,round((minimo+maximo)/10)))
-    return minimo, maximo, sugestao
+        # Se a faixa for estreita, manter a sugestão dentro dela mesmo num
+        # campo com resolução de 0,01 mm.
+        if b<a:
+            sugestao = ValorCalculado(max(minimo, racional(floor((minimo+maximo)*50))/100))
+        else:
+            sugestao = 5*min(b,max(a,round((minimo+maximo)/10)))
+    return ValorCalculado(minimo), ValorCalculado(maximo), sugestao
+
+
+def altura_minima_laje(hf, instalado, cobrimento):
+    return ValorCalculado(max(racional(hf)+50, racional(instalado)+max(10, racional(cobrimento))))
 
 
 def faixa_transversal(mesa, fundo, topo, grupo, diametro=19., *,

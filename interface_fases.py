@@ -5,6 +5,7 @@ from calculo import cortante_aco
 from cortantes import MINIMO_OBRA, corte_obra
 from formatacao import par
 from equilibrio import aviso_ordenada, conferir_cortante_obra, cb_do_trecho, limite_cb_parcial, extremo_oposto, ordenada_l1
+from equilibrio import conflito_cargas_l1
 from fases import (CENTRAL, CENTRO, CONTINUA, CRITICO, DIST_MCR, DIST_SIMPL, EXTERNO, GERAL,
                    METODOS, TOPO, TRACIONADA, UNIFORME, cdist_l1, limite_fla, limites_locais, negativo_misto, resistencia_aco)
 
@@ -65,6 +66,9 @@ def trecho_aco(form, p, nome, fy, titulo, chave, unid, conv, msd, mesa):
             opt["cb"] = form.number_input("Cb do trecho • "+titulo, min_value=.01, value=1.0,key=chave+"/cb",
                 format="%.6f", step=.01,
                 help="1,00 para momento uniforme ou escolha conservadora nas condições de 5.4.2.3. "
+                "Sem binário, o app confere se o cortante permite as ordenadas de momento nos quartos de Lb. "
+                "Entre o apoio e o zero, se |ΔM|/Δx atingir o máximo de |VSd|, o momento é linear. "
+                "Veja Engineering Statics, seção 8.5, e NBR 8800, 5.4.2.3 a. "
                 "Ao confirmar a carga uniforme da Tabela L.1 no outro apoio, o cálculo limita Cb pelo "
                 "diagrama do trecho. Para carga gravitacional acima da meia altura sem contenção, use a opção de carga superior.")
         else:
@@ -414,8 +418,11 @@ def apoio(form,p,nome,fy,lado,unid,conv,faltas=None):
                    "mesas nos apoios e tf/tw ≤ 3,5. A Tabela L.2 exige tramo sem carga, incompatível com o pico "
                    "positivo entre dois zeros deste formulário. Para outro diagrama, use Mcr com distorção.")
         uniforme = form.checkbox("Confirmo a carga uniforme em todo o tramo contínuo • "+lado,
-            key=chave+"/fonte_cdist", help="Use análise elástica com carga uniforme, sem forças ou binários "
-            "intermediários. M0 é o momento máximo do tramo biapoiado sob a mesma carga. Ψ é a razão entre "
+            key=chave+"/fonte_cdist", help="A confirmação vale para o caso principal inteiro. Use análise "
+            "elástica com carga uniforme, sem forças concentradas nem binários intermediários, inclusive "
+            "no pico. Uma força pontual altera o cortante mesmo que o momento na seção coincida com a "
+            "parábola. Confira separadamente as combinações do lote. "
+            "M0 é o momento máximo do tramo biapoiado sob a mesma carga. Ψ é a razão entre "
             "o maior momento negativo em módulo e M0. O maior |V| do diagrama é (4 M0 + |Me − Md|) / L, "
             "com os momentos de apoio em módulo e L em metros. Consulte a NBR 8800, L.2.5.5, L.2.5.7 e Tabela L.1.")
         coef = form.number_input("Cdist do diagrama • "+lado+" (comparação opcional)", min_value=.01, value=None,
@@ -429,8 +436,8 @@ def apoio(form,p,nome,fy,lado,unid,conv,faltas=None):
     return {"titulo":titulo,"msd":msd,"mista":args}
 
 
-def _numero(valor):
-    return f"{valor or 0:.3f}".rstrip("0").rstrip(".").replace(".", ",")
+def _numero(valor, casas=3):
+    return f"{valor or 0:.{casas}f}".rstrip("0").rstrip(".").replace(".", ",")
 
 
 def _momento_texto(m, unid, conv):
@@ -506,7 +513,7 @@ def orientar_apoios(form, apoios, vao, ze, xmax, zd, msd, unid, conv, faltas=Non
                            f"M = {_momento_texto(-valor,unid,conv)} por {origem}. "
                            "A flexão negativa usa o maior módulo nos dois extremos de Lb.")
         if dados.get("metodo") == CENTRO:
-            controle = cb_do_trecho(lado,dados,apoios,vao,ze,xmax,zd,msd)
+            controle = cb_do_trecho(lado,dados,apoios,vao,ze,xmax,zd,msd,vsd=vsd)
             if controle:
                 mensagem = f"**Apoio {lado}** · "+_resumo_cb(controle)
                 if controle["cb_informado"] > controle["cb_calculado"]+1e-9:
@@ -582,7 +589,9 @@ def validar_diagrama_apoio(c, lado, dados, apoios, unid="kN·m", conv=1.):
             raise ValueError("MCL difere entre os apoios. Ambos os trechos cobrem o vão inteiro e têm o mesmo centro.")
 
 
-def resultados_apoio(c,r,nome,lado,entrada,apoios=None,unid="kN·m",conv=1.,*,leituras=()):
+def resultados_apoio(c,r,nome,lado,entrada,apoios=None,unid="kN·m",conv=1.,*,leituras=(),
+                     cargas_concentradas=False, internos=()):
+    """Declare as forças do caso principal inclusive no pico, independentemente de leituras."""
     titulo,msd=entrada["titulo"],entrada["msd"]
     if msd == 0:
         return [],None
@@ -594,6 +603,8 @@ def resultados_apoio(c,r,nome,lado,entrada,apoios=None,unid="kN·m",conv=1.,*,le
         parametros = entrada["mista"].copy()
         fonte = {}
         if parametros["metodo"] == DIST_SIMPL:
+            if conflito := conflito_cargas_l1({lado:entrada}, cargas_concentradas):
+                raise ValueError(conflito)
             if not parametros.pop("uniforme",False):
                 raise ValueError(f"Apoio {lado} • confirme a carga uniforme da Tabela L.1 ou informe Mcr com distorção.")
             extremos = [(apoios or {}).get(pos,{}).get("msd") for pos in ("esquerdo","direito")]
@@ -622,7 +633,8 @@ def resultados_apoio(c,r,nome,lado,entrada,apoios=None,unid="kN·m",conv=1.,*,le
                                  c.nulo_esq,c.x_max,c.fim_positivo,c.msd,unid,conv)
             dados = dict(dados,m_extremo=valor)
             msd = max(msd,valor)
-        controle = cb_do_trecho(lado,dados,apoios or {},c.vao,c.nulo_esq,c.x_max,c.fim_positivo,c.msd)
+        controle = cb_do_trecho(lado,dados,apoios or {},c.vao,c.nulo_esq,c.x_max,c.fim_positivo,c.msd,vsd=c.vsd,
+                                leituras=leituras,internos=internos)
         if controle:
             # Recalcular Mcr, esbeltez e MRd antes da comparação. O formulário
             # conserva o dado original, inclusive no JSON de reabertura.
@@ -630,12 +642,16 @@ def resultados_apoio(c,r,nome,lado,entrada,apoios=None,unid="kN·m",conv=1.,*,le
                                       cb=controle["cb_adotado"])
             dados = dict(calculo, controle_cb=controle, origem_cb=_resumo_cb(controle))
         elif teto := limite_cb_parcial(lado,dados,apoios or {},c.vao,c.nulo_esq,c.x_max,
-                                       c.fim_positivo,c.msd,leituras):
+                                       c.fim_positivo,c.msd,leituras,vsd=c.vsd,internos=internos):
             # Cb acima do teto é impossível. Não adotar o teto como se
             # fosse o fator real de um diagrama ainda incompleto.
             calculo = resistencia_aco(c.perfil,nome,c.fy,CENTRO,lb=dados["lb"],cb=1.)
             leituras_txt = ", ".join(f"|{k}| = {_numero(v)} kN·m"
                                      for k,v in teto["momentos_conhecidos"].items())
+            if minimos := teto["momentos_minimos"]:
+                limites = ", ".join(f"|{k}| ≥ {_numero(v,6)} kN·m" for k,v in minimos.items())
+                leituras_txt = ", ".join(filter(None, (leituras_txt, limites)))
+                leituras_txt += f" (sem binário, |VSd| máximo de {_numero(c.vsd,6)} kN)"
             informado, maximo = par(teto["cb_informado"],teto["teto"],6)
             msg = (f"Apoio {lado} • Cb informado de {informado} supera "
                    f"o teto de {maximo} para {leituras_txt}. "

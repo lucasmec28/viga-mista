@@ -364,7 +364,7 @@ def desenvolvimento(c,r,checks,meta):
             eq("T_Rd_U","A_U*f_y_U/(γ_U*1000)","kN")
         if laco["face_inferior_acima_mesa_mm"] is not None:
             v.update(a_U=laco["ate_face_superior_mm"],d_U=laco["diametro_mm"])
-            eq("z_inf_U","h_s-a_U-d_U","mm")
+            eq("z_inf_U","h_s-a_U-d_U","mm",resultado_exato=laco["face_inferior_acima_mesa_mm"])
     sec("Forças de equilíbrio e flexão positiva")
     nota("Fa e Fc são os limites resistentes do aço e da capa. Ccd é a força transmitida ao concreto pelo trecho com menos conectores. Cad e Tad são as resultantes de compressão e tração no aço. Os momentos das resultantes são tomados em relação ao topo do perfil.")
     eq("F_a","A_a*f_yd/1000","kN")
@@ -641,10 +641,14 @@ def desenvolvimento(c,r,checks,meta):
             eq("M_lim","1.5*I_a*f_y/(d/2)/1000000","kN·m")
             if teto := t.get("limite_cb"):
                 nota(t["origem_cb"])
-                nota("S é a soma dos módulos conhecidos de MA, MB e MC com pesos 3, 4 e 3. "
-                     "O máximo global e a omissão das parcelas desconhecidas fornecem só um limite superior.")
-                v.update(M_global=teto["maximo_global_kNm"],S_conh=teto["soma_ponderada"])
-                eq("C_b_teto","12.5*M_global/(2.5*M_global+S_conh)")
+                nota("S soma os módulos conhecidos ou mínimos de MA, MB e MC, com pesos 3, 4 e 3. "
+                     "M_sup limita o momento máximo nas regiões atravessadas por Lb. "
+                     "O teto serve apenas para detectar inconsistências.")
+                if teto.get("momentos_minimos"):
+                    nota("Sem salto de momento, cada leitura em p impõe |M(x)| ≥ |M(p)| − |V|máx |x − p| "
+                         "com distâncias em metros. Vale o maior limite inferior não negativo.")
+                v.update(M_sup=teto.get("maximo_limite_kNm",teto["maximo_global_kNm"]),S_conh=teto["soma_ponderada"])
+                eq("C_b_teto","12.5*M_sup/(2.5*M_sup+S_conh)")
                 eq("C_b","1")
             if ctrl := t.get("controle_cb"):
                 v.update(M_A=ctrl["ma_kNm"], M_B=ctrl["mb_kNm"], M_C=ctrl["mc_kNm"],

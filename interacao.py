@@ -6,6 +6,7 @@ from fractions import Fraction
 from math import ceil, isfinite, nextafter
 from collections import defaultdict
 from bisect import bisect_left, bisect_right
+from formatacao import decimal_br
 
 MODELO = "combinacao;zero_esq_mm;pico_mm;zero_dir_mm;msd_kNm\n"
 MODELO_CORTE = MODELO.rstrip() + ";vsd_kN\n"
@@ -40,6 +41,30 @@ def contar(ordenadas, a, b, grupo):
 def minimo_inteiro(fhd, q, minimo=1.):
     """Teto sem tolerância, com os decimais de cálculo das forças em kN."""
     return ceil(Fraction(str(minimo)) * Fraction(str(fhd)) / Fraction(str(q)))
+
+
+def resumo_interacao_completa(n_integral, grupo):
+    estacoes = (n_integral+grupo-1)//grupo
+    texto = f"Interação completa por trecho · mínimo teórico de {n_integral} pinos pelo quociente Fhd/QRd arredondado para cima."
+    if grupo > 1:
+        texto += f" Com {grupo} pinos por estação, o mínimo corresponde a {estacoes} estações inteiras ({grupo*estacoes} pinos)."
+    return texto
+
+
+def aviso_espaco(c, trechos):
+    """Sinaliza restrições demonstradas sem alterar o resultado da verificação."""
+    sem_espaco = [t for t in trechos if t.get("minimo_estacoes") is not None
+                  and t["minimo_estacoes"] > t["limite_estacoes"]]
+    if not sem_espaco:
+        return ""
+    t = max(sem_espaco, key=lambda t:t["minimo_estacoes"]-t["limite_estacoes"])
+    origem = ("nervuras da malha nominal" if not c.paralelo and not c.estacoes_reais
+              and c.passo_nervuras is not None else "espaçamento longitudinal mínimo")
+    return (f"Trechos sem espaço para o grupo adotado · {len(sem_espaco)}. "
+            f"Maior déficit em {t.get('combinacao','Caso principal')}, lado {t['lado']}, "
+            f"de {decimal_br(t['inicio_mm'])} a {decimal_br(t['fim_mm'])} mm. "
+            f"Estações necessárias · {t['minimo_estacoes']}. Limite pelo arranjo · {t['limite_estacoes']} ({origem}). "
+            "Reveja a distribuição e recalcule o QRd, a interação e o detalhamento.")
 
 
 def por_lado(e, pico, d, ne, nd, q, fhd, minimo, n_estudo=None):

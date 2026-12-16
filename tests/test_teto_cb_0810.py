@@ -50,10 +50,12 @@ class LimiteCb(TestCase):
             self.assertAlmostEqual(d["limite_cb"]["teto"],12.5/8)
             self.assertEqual(d['cb'],1.)
 
-    def test_nao_aplicar_teto_de_cb_ao_c1_e_ao_trecho_fora_do_pico(self):
+    def test_teto_por_cortante_fora_do_pico_nao_se_aplica_ao_c1(self):
         a=apoios(3.,900.)
         for lado in LADOS:
             _,d=resultados_apoio(CASO,{},'Soldado',lado,a[lado],a)
             self.assertNotIn('escopo_misto',d)
-            self.assertNotIn('limite_cb',d)
+            # Fora do pico, |M| em cada quarto ainda tem um mínimo imposto por |V|.
+            self.assertAlmostEqual(d["limite_cb"]["teto"],12.5/(2.5+10*.55))
+            self.assertEqual(d["cb"],1.)
             self.assertIsNone(limite_cb_parcial(lado,dict(metodo=TOPO,lb=8000,cb=3.),a,8000,1000,4000,7000,220))

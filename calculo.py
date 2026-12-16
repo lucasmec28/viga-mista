@@ -5,7 +5,7 @@ from fractions import Fraction
 from functools import lru_cache
 from math import ceil, floor, isfinite, pi, sqrt
 
-from interacao import contar, minimo_inteiro, por_lado
+from interacao import TOL, contar, minimo_inteiro, por_lado
 from materiais import validar_fy_armadura
 
 E = 200_000.0
@@ -374,6 +374,28 @@ def espacamento_maximo(altura_laje, paralelo):
     return 8*altura_laje if paralelo else min(8*altura_laje, 915)
 
 
+def largura_minima_nervura(hf, paralelo, grupo, diametro):
+    return 50 + (4*diametro*(grupo-1) if paralelo and hf >= 40 else 0)
+
+
+def limite_estacoes(c, inicio, fim):
+    """Limite superior no trecho aberto, sem presumir espaço nas estações vizinhas.
+
+    Na distribuição automática transversal, contam-se também as nervuras
+    saltadas, mantendo a modulação nominal. Uma lista real só informa eixos
+    ocupados, sem descrever todos os eixos livres ou as emendas.
+    """
+    a, b = racional(inicio)+racional(TOL), racional(fim)-racional(TOL)
+    limite = max(0, ceil((b-a)/(4*racional(c.diametro))))
+    if not c.paralelo and not c.estacoes_reais and c.passo_nervuras is not None:
+        passo, origem = racional(c.passo_nervuras), racional(c.primeira)
+        if racional(c.passo) % passo == 0:
+            # Índices inteiros i que satisfazem a < origem + i*passo < b.
+            eixos = ceil((b-origem)/passo) - floor((a-origem)/passo) - 1
+            limite = min(limite, max(0, eixos))
+    return limite
+
+
 def verifica(c):
     validar_fy_perfil(c.fy)
     p = c.perfil
@@ -381,12 +403,15 @@ def verifica(c):
     if p.razao_mesas > 3:
         raise ValueError("Área da mesa inferior maior que três vezes a área da mesa superior. Fora do domínio de L.2.3.1.1.2 para esta verificação.")
     positivos = [c.vao, c.fy, c.ec, c.hf, c.altura_laje, c.bf_nervura, c.diametro,
-                 c.fu_pino, c.altura_pino, c.comprimento_comercial, c.cob_req, c.passo, c.primeira]
+                 c.fu_pino, c.altura_pino, c.comprimento_comercial, c.cob_req]
+    if not c.estacoes_reais or (not c.paralelo and not c.eixos_projeto):
+        # Uma lista na malha nominal ainda precisa da origem e do passo de referência.
+        positivos.extend([c.passo, c.primeira])
     if any(not isfinite(v) or v <= 0 for v in positivos):
         raise ValueError("Confira os comprimentos e as resistências. Devem ser positivos.")
     if not 20 <= c.fck <= 50:
         raise ValueError("O concreto de densidade normal requer fck de 20 a 50 MPa (NBR 8800:2024, 4.6.3.1).")
-    if not 0 < c.x_max < c.vao or c.primeira >= c.vao:
+    if not 0 < c.x_max < c.vao or (not c.estacoes_reais and c.primeira >= c.vao):
         raise ValueError("Confira a posição do primeiro pino e a seção de M máximo.")
     if min(c.largura_esq, c.largura_dir, c.msd, c.vsd, c.emh) < 0:
         raise ValueError("O módulo considera momento positivo e cortante em módulo.")
@@ -490,6 +515,14 @@ def verifica(c):
     eta_requerida = 1.0 if c.exige_completa else eta_min
     n_estudo = None if c.exige_completa else minimo_estudo(c, q_kN, fhd_kN, n_integral, flexao)
     trechos = por_lado(c.nulo_esq, c.x_max, c.fim_positivo, ne, nd, q_kN, fhd_kN, eta_requerida, n_estudo)
+    # Orientação de arranjo. O veredito de interação continua baseado nas
+    # forças e na contagem real, inclusive no Estudo com interação parcial.
+    alvo = n_integral if c.exige_completa else n_estudo
+    estacoes = None if alvo is None else (alvo+c.pinos_linha-1)//c.pinos_linha
+    for t in trechos:
+        t.update(minimo_estacoes=estacoes,
+                 minimo_pinos_agrupados=None if estacoes is None else estacoes*c.pinos_linha,
+                 limite_estacoes=limite_estacoes(c,t["inicio_mm"],t["fim_mm"]))
     eta = min(t["eta"] for t in trechos)
     vrd = cortante_aco(p,c.fy)
     checks = [
@@ -497,7 +530,7 @@ def verifica(c):
         ("Cortante vertical", c.vsd, vrd, "kN", "L.3 / 5.4.3"),
         ("Grau mínimo de interação", eta_requerida, eta, "fração", "L.2.3.1.1.2"),
         ("Altura da nervura", c.hf, 75, "mm", "L.2.6.1"),
-        ("Largura útil da nervura", 50+(4*c.diametro*(c.pinos_linha-1) if c.paralelo and c.hf >= 40 else 0),
+        ("Largura útil da nervura", largura_minima_nervura(c.hf,c.paralelo,c.pinos_linha,c.diametro),
          c.bf_nervura, "mm", "L.2.6"),
         ("Diâmetro do fuste", c.diametro, 19, "mm", "L.2.6.1"),
         ("Capa acima da fôrma", 50, tc, "mm", "L.2.6.1"),

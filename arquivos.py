@@ -5,8 +5,9 @@ from math import isfinite
 from ajudas import ajuda_campo
 from fechamento import ESTUDO, MODO
 from catalogos import BITOLAS, DECKS, MODOS_BF, PINOS
+from rastreio import META_IMPORTACAO
 
-VERSAO = "0.8.10"
+VERSAO = "0.8.11"
 FORMATO = "lro.viga-mista/1"
 LIMITE = 8_000_000
 VINCULO = "Vínculos da viga na fase final"
@@ -16,6 +17,9 @@ LIMITE_MM = "Limite aplicável à flecha verificada (mm)"
 CAMPOS_LIMITE = ("flecha/criterio", "flecha/divisor", LIMITE_MM)
 FATOR_KGF = "Conversão de 1 kgf para N"
 FATORES_KGF = (10.0, 9.80665)
+CAMPOS_PERFIL = ("Altura d (mm)", "Largura da mesa inferior (mm)", "Largura da mesa superior (mm)",
+                 "Espessura da mesa inferior (mm)", "Espessura da mesa superior (mm)", "Espessura da alma (mm)")
+FASES_ELS = ("Pré-cura no perfil", "Pós-cura de curta duração", "Pós-cura de longa duração")
 
 
 def modo_importacao(versao):
@@ -83,8 +87,7 @@ def _validar_legado(campos):
         if criterio in ("Borda livre", "Viga vizinha e borda"):
             essenciais.add(f"Eixo até a borda • {lado} (mm)")
     if campos.get("Perfil de aço") == "Entrada manual":
-        essenciais.update(("Altura d (mm)", "Largura da mesa inferior (mm)", "Largura da mesa superior (mm)",
-                           "Espessura da mesa inferior (mm)", "Espessura da mesa superior (mm)", "Espessura da alma (mm)"))
+        essenciais.update(CAMPOS_PERFIL)
     if campos.get("Nervuras em relação à viga") == "Paralelas":
         essenciais.add("Espaçamento longitudinal (mm)")
     else:
@@ -96,6 +99,29 @@ def _validar_legado(campos):
     faltantes = essenciais - campos.keys()
     if faltantes:
         raise ValueError(f"JSON legado incompleto. Falta “{min(faltantes)}”. O caso anterior foi preservado.")
+
+
+def serializar_caso(dados):
+    """Devolve o JSON para reabrir e, só se necessário, o completo para consulta.
+
+    Os resultados de cada região repetem os identificadores do CSV. Se o
+    arquivo completo não couber mesmo sem a indentação, gravar exatamente os
+    dados lidos na reabertura. O cálculo reconstrói as tabelas a cada revisão.
+    """
+    completo = json.dumps(dados, ensure_ascii=False, indent=2)
+    if len(completo.encode("utf-8")) <= LIMITE:
+        return completo, None
+    completo = json.dumps(dados, ensure_ascii=False, separators=(",", ":"))
+    if len(completo.encode("utf-8")) <= LIMITE:
+        return completo, None
+    chaves = ("formato", "versão", "formulario", *META_IMPORTACAO)
+    entradas = {k: dados[k] for k in chaves if k in dados}
+    caso = json.dumps(entradas, ensure_ascii=False, separators=(",", ":"))
+    # Metadados de origem trazidos de versões anteriores também ocupam espaço.
+    # Não truncar entradas nem oferecer um arquivo que o leitor recusará.
+    if len(caso.encode("utf-8")) > LIMITE:
+        return None, completo
+    return caso, completo
 
 
 def ler_caso(conteudo):
@@ -279,7 +305,7 @@ def migrar_010(d):
             f[rot]=arm[k]
     if d.get("momentos_ELS_kNm"):
         f["Inserir momentos de serviço por fase"]=True
-        for rot,v in zip(["Pré-cura no perfil","Pós-cura de curta duração","Pós-cura de longa duração"],d["momentos_ELS_kNm"],strict=True):
+        for rot,v in zip(FASES_ELS,d["momentos_ELS_kNm"],strict=True):
             f[rot+"kN·m"]=v
     if d.get("construção") is not None:
         f["Conferir esforços da fase de concretagem com resistências do perfil isolado"]=True
@@ -311,6 +337,72 @@ class Formulario:
         self.momentos_knm = {}
         self.vinculo = None
 
+    def _retirar_momentos(self, selecionar):
+        """Inclui a última edição enviada junto com a troca, ainda na unidade de origem."""
+        sessao = self.st.session_state
+        cache = sessao.setdefault(f"momentos/{self.revisao}", {})
+        momentos = {}
+        for base in list(cache):
+            if selecionar(base):
+                chave, fator, valor, fisico = cache.pop(base)
+                recebido = sessao.get(chave, valor)
+                if recebido != valor:
+                    fisico = _em_knm(recebido, fator)
+                momentos[base] = (chave, fator, recebido, fisico)
+        return momentos
+
+    def alternar_entradas(self, bloco, ativo, *, campos=(), selecionar=None, contexto=()):
+        """Guarda somente entradas explícitas, fora do cálculo, dos aceites e do JSON."""
+        sessao = self.st.session_state
+        if sessao.get("conferir_json"):
+            return False
+        memoria = sessao.setdefault(f"entradas/{self.revisao}", {})
+        anterior = sessao.get("ultimo_formulario", {})
+        if contexto:
+            # O evento que oculta a medida pode também mudar o grupo, o deck ou o vão.
+            origem = self.valores if ativo else anterior
+            bloco = (bloco, *(origem.get(k) for k in contexto))
+        if ativo:
+            if bloco not in memoria:
+                return False
+            dados, momentos = memoria.pop(bloco)
+            self.iniciais = {**self.iniciais, **dados}
+            sessao.setdefault(f"momentos/{self.revisao}", {}).update(momentos)
+            return True
+        dados = {k: sessao.get(self._chave(k), anterior[k]) for k in campos if k in anterior}
+        momentos = self._retirar_momentos(selecionar) if selecionar else {}
+        if dados or momentos:
+            memoria[bloco] = dados, momentos
+        return False
+
+    def alternar_cota(self, campo, ativo, *contexto):
+        return self.alternar_entradas(campo, ativo, campos=(campo,), contexto=contexto)
+
+    def alternar_criticas(self, ativa, fixa):
+        """Somente as posições e os esforços da região positiva do caso principal."""
+        if fixa:
+            campos = ["final/ncrit", *(f"final/crit/{j}/x" for j in range(30))]
+            prefixo = "final/crit/"
+        else:
+            campos = ["Número de seções críticas adicionais",
+                      *(f"Seção {j+1} • x desde o apoio esquerdo (mm)" for j in range(30))]
+            prefixo = "mcrit"
+        return self.alternar_entradas(f"criticas/{self.vinculo}", ativa, campos=campos,
+                                     selecionar=lambda base: base.startswith(prefixo), contexto=(VAO,))
+
+    def alternar_csv_tensoes(self, ativo, inicial):
+        """Um CSV por vínculo. Apagar seu conteúdo é diferente de ocultar a opção."""
+        sessao = self.st.session_state
+        if sessao.get("conferir_json"):
+            return inicial
+        memoria = sessao.setdefault(f"entradas/{self.revisao}", {})
+        chave = f"tensoes_els/{self.revisao}/{self.vinculo}"
+        if ativo:
+            return memoria.pop(chave, inicial)
+        if chave in sessao or inicial:
+            memoria[chave] = sessao.get(chave, inicial)
+        return ""
+
     def alternar_vinculo(self, vinculo):
         """Retém apenas o rascunho da sessão. Nunca exporta nem aprova um modelo inativo."""
         self.vinculo = vinculo
@@ -322,14 +414,7 @@ class Formulario:
 
         cache = sessao.setdefault(f"momentos/{self.revisao}", {})
         rascunhos = sessao.setdefault(f"vinculos/{self.revisao}", {})
-        momentos = {}
-        for base in list(cache):
-            if _do_vinculo(base):
-                chave, fator, valor, fisico = cache.pop(base)
-                recebido = sessao.get(chave, valor)
-                if recebido != valor:
-                    fisico = _em_knm(recebido, fator)
-                momentos[base] = (chave, fator, recebido, fisico)
+        momentos = self._retirar_momentos(_do_vinculo)
         # Não inicialize duas vezes uma ordenada que o novo vão pode invalidar.
         ignorar = {base+anterior["Unidade dos momentos"] for base in momentos}
         ignorar.update(("final/sem_secoes_criticas", "final/intervalos/confirmado"))

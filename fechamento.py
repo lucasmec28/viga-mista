@@ -2,7 +2,7 @@
 from math import isfinite, ceil
 import re
 
-from calculo import E
+from calculo import E, ValorCalculado, racional
 from materiais import validar_fy_armadura
 from fases import ES_ARMADURA, secao_fissurada
 
@@ -109,19 +109,26 @@ def calcular_laco(qrd_max, n, area, fy, abaixo, altura, diametro, hf):
     if resistente is not None:
         checks.append(("Borda • tração no laço",tracao,resistente,"kN","L.1.3.7"))
     face_inf = None
+    entra_na_nervura = False
     if abaixo is not None:
         checks.append(("Borda • laço abaixo do topo do stud",25.,abaixo,"mm","L.1.3.7"))
         if altura is not None:
             if diametro is not None:
-                face_inf = altura-abaixo-diametro
-                checks.append(("Borda • espaço para a barra do laço",abaixo+diametro,altura,"mm","Geometria do laço"))
+                # A face na mesa ainda exige comprovar o encaixe na nervura.
+                # Na cota hF a barra está toda na capa. Usar as cotas decimais
+                # antes de converter os resultados em números para a tela.
+                ocupacao = racional(abaixo) + racional(diametro)
+                z = racional(altura) - ocupacao
+                entra_na_nervura = 0 <= z < racional(hf)
+                face_inf = ValorCalculado(z)
+                checks.append(("Borda • espaço para a barra do laço",ValorCalculado(ocupacao),altura,"mm","Geometria do laço"))
             elif abaixo > altura:
                 checks.append(("Borda • posição do laço acima da mesa",abaixo,altura,"mm","Geometria do laço"))
     dados = dict(QRd_max_kN=qrd_max, pinos=n, area_mm2=area, fy_MPa=fy,
                  TSd_kN=tracao, TRd_kN=resistente, area_min_mm2=minima,
                  area_sugerida_mm2=ceil(100*minima)/100, diametro_mm=diametro,
                  ate_face_superior_mm=abaixo, face_inferior_acima_mesa_mm=face_inf,
-                 entra_na_nervura=face_inf is not None and 0 <= face_inf < hf)
+                 entra_na_nervura=entra_na_nervura)
     return dados, checks
 
 

@@ -24,8 +24,8 @@ from arquivos import VERSAO
 from cortantes import resumo_cortes
 from fechamento import atende_criterio, situacao, tensoes_elasticas_positivas
 from formatacao import decimal_br, num, par, percentual, razao, faixa_tributaria_br
-from interacao import minimo_inteiro
-from calculo import E, racional, espacamento_maximo
+from interacao import minimo_inteiro, aviso_espaco, resumo_interacao_completa
+from calculo import E, racional, espacamento_maximo, largura_minima_nervura
 from equacoes import (desenvolvimento, inserir_formula, inserir_criterio, utilizacao, nota_limite,
                        criterio_governante_viga, costura_calculada, nome_criterio_elu, pico_flexao_lote,
                        secao_lote_governante)
@@ -196,7 +196,9 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
         texto = (f"Entre eixos de pinos vizinhos na mesma estação, {decimal_br(c.afast_transv)} mm. "
                  f"Por critério conservador, adota-se também nesta direção o limite de {regra} = "
                  f"{decimal_br(teto)} mm, com H igual à altura total da laje.")
-        if maximo < minimo:
+        if c.bf_nervura < largura_minima_nervura(c.hf,c.paralelo,c.pinos_linha,c.diametro):
+            texto += " A largura útil da nervura é insuficiente. Mudar apenas o afastamento transversal não resolve."
+        elif maximo < minimo:
             texto += " Não há espaço para o grupo com o afastamento mínimo. Rever o arranjo e recalcular."
         elif not minimo <= c.afast_transv <= maximo:
             faixa = "Faixa geométrica" if maximo < teto else "Faixa admissível"
@@ -211,7 +213,9 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
     excecoes = meta.get("excecoes_conferidas") or {}
     if equilibrio:
         secante,informado=par(equilibrio.get("v_secante_kN",equilibrio["v_min_kN"]),c.vsd,3)
-        texto = (f"Maior |ΔM|/Δx = {secante} kN nas seções lidas. "
+        origem = ("pela parábola da Tabela L.1 nas abscissas lidas"
+                  if (equilibrio.get("diagrama") or {}).get("secantes_parabola") else "nas seções lidas")
+        texto = (f"Maior |ΔM|/Δx = {secante} kN {origem}. "
                  f"|VSd| informado = {informado} kN. "
                  "O quociente é um limite inferior na ausência de momentos aplicados no trecho. "
                  "O cortante informado vem do modelo. Sem binário, confronta-se também o maior limite inferior com VRd.")
@@ -433,15 +437,22 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
         linhas_interacao = [("Caso principal",t) for t in meta["interacao_trechos"]]
         if critico := meta.get("interacao_lote_critico"):
             linhas_interacao.append((critico["combinacao"],critico))
-        coluna = "Studs: disp. / mín." if c.exige_completa else "Pinos disp. / mín. flexão e interação"
+        coluna = "Pinos disp. / mín. teórico" if c.exige_completa else "Pinos disp. / mín. flexão e interação"
         estado = "Estado" if c.exige_completa else "Interação atual"
         chave = "minimo_pinos" if c.exige_completa else "n_estudo"
         blocos.extend([("h","Interação mínima por trecho"),
-            ("tbl",(["Combinação / lado","Intervalo (mm)",coluna,"η disp. / mín. (%)",estado],
+            ("tbl",(["Combinação / lado","Intervalo (mm)",coluna,"Mín. de estações × grupo","η disp. / mín. (%)",estado],
                 [[f"{comb} / {t['lado']}",f"{decimal_br(t['inicio_mm'])} a {decimal_br(t['fim_mm'])}",
-                  f"{t['n']} / {t[chave] if t.get(chave) is not None else '—'}"," / ".join(par(t['eta']*100,t['minimo']*100)),
+                  f"{t['n']} / {t[chave] if t.get(chave) is not None else '—'}",
+                  (f"{t['minimo_estacoes']} × {c.pinos_linha} = {t['minimo_pinos_agrupados']}" if t.get("minimo_estacoes") is not None else "—"),
+                  " / ".join(par(t['eta']*100,t['minimo']*100)),
                   "Atende" if t["atende"] else "Não atende"] for comb,t in linhas_interacao],
-                 [.22,.23,.17,.21,.17]))])
+                 [.19,.19,.15,.17,.17,.13]))])
+        if c.exige_completa:
+            blocos.append(("p","O mínimo teórico é Fhd/QRd arredondado para cima. O arranjo mantém estações inteiras e o QRd atual. "
+                              "Conferir a modulação, as emendas e o detalhamento ao redistribuir os pinos."))
+        if alerta := aviso_espaco(c,meta["interacao_trechos"]+(meta.get("interacao_lote") or [])):
+            blocos.append(("p",alerta))
         if not c.exige_completa:
             blocos.append(("p","Estudo de interação parcial. O mínimo de pinos por lado do pico considera flexão positiva e interação "
                                "com o mesmo grupo e QRd. O traço indica flexão insuficiente mesmo com interação completa. "
@@ -494,7 +505,8 @@ def conteudo(c,r,checks,meta,pendencias,figuras,detalhada):
     if detalhada:
         blocos.extend([("h","Distribuição dos conectores"),("img",figuras[1]),
             ("p",f"Primeira estação a {decimal_br(r['posicoes'][0])} mm do apoio esquerdo. {r['n_total']} pinos instalados. "
-                 f"Para interação completa são necessários {r['n_integral']} por trecho. Os pinos coincidentes com M máximo ficam fora da contagem de ambos os trechos."),
+                 +resumo_interacao_completa(r["n_integral"],c.pinos_linha)
+                 +" Os pinos coincidentes com M máximo ficam fora da contagem de ambos os trechos."),
             ("h","Desenvolvimento do cálculo")])
         if len(figuras)>2:
             blocos.extend([("img",figuras[2]),("p","Corte local perpendicular às nervuras. Inclinação da fôrma e posição do pino esquemáticas.")])
