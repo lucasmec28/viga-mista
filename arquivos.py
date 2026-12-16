@@ -8,7 +8,7 @@ from catalogos import BITOLAS, DECKS, MODOS_BF, PINOS
 from interacao import ler_regioes, normalizar_lote, leituras_lote
 from rastreio import META_IMPORTACAO, assinatura
 
-VERSAO = "0.8.21"
+VERSAO = "0.8.22"
 FORMATO = "lro.viga-mista/1"
 LIMITE = 8_000_000
 VINCULO = "Vínculos da viga na fase final"
@@ -427,6 +427,17 @@ class Formulario:
     def alternar_criticas(self, ativa, fixa):
         campo = "final/ncrit" if fixa else "Número de seções críticas adicionais"
         return self.alternar_entradas(f"criticas/{self.vinculo}", ativa, campos=(campo,), contexto=(VAO,))
+
+    def trechos_obra(self, sinal, n):
+        """Retém os momentos físicos por sinal, vão e posição da linha, sem MRd ou aceites."""
+        prefixo = f"obra/{sinal}/"
+        anteriores = self.st.session_state.get("ultimo_formulario", {}).get(prefixo+"n", n)
+        recuperados = []
+        for i in range(min(n, anteriores), max(n, anteriores)):
+            base = f"{prefixo}{i}/msd/"
+            if self.alternar_entradas(base, i < n, selecionar=lambda k: k == base, contexto=(VAO,)):
+                recuperados.append(str(i+1))
+        return recuperados
 
     def linhas_criticas(self, qtd, fixa):
         """Cada linha retirada guarda a posição e o momento físico, inclusive ao reduzir a zero."""

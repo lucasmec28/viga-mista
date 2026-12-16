@@ -405,9 +405,19 @@ def _uniforme_l1(caso, apoios, conv, leituras):
     mp, esq, direita = (max(0., m-.0005*conv) for m in (caso.msd, me, md))
     inferior = 2*(mp+max(esq, direita) + sqrt(mp+esq)*sqrt(mp+direita))
     delta = abs(me-md)
+    # Limite simétrico para alertar sobre uma envoltória maior do que o
+    # esforço do tramo sem reduzir o valor informado pelo projetista.
+    mp, esq, direita = (m+.0005*conv for m in (caso.msd, me, md))
+    superior = 2000*(mp+max(esq,direita)+sqrt(mp+esq)*sqrt(mp+direita))/(caso.vao-.005)
+    aviso = ""
+    if caso.vsd is not None and caso.vsd > superior + .0005 + 1e-9:
+        aviso = (f"O cortante informado de {_numero(caso.vsd)} kN supera o máximo de "
+                 f"{_numero(1000*(4*m0+delta)/caso.vao)} kN do diagrama uniforme. "
+                 "Confira se a leitura se refere ao mesmo tramo e à mesma combinação. "
+                 "A verificação conserva o maior valor informado.")
     return _diagrama("Tabela L.1 • carga uniforme", "(4 M0 + |Me − Md|) / L",
                      caso.vao, 4*m0+delta, inferior, .005, caso.vsd,
-                     m0_kNm=m0, delta_apoios_kNm=delta)
+                     m0_kNm=m0, delta_apoios_kNm=delta, aviso_superior=aviso)
 
 
 def teto_cb_obra(trecho, v):

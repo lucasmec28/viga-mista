@@ -95,6 +95,8 @@ def resumo_diagrama(d):
         momentos = f"máx(|ΔM|) = {num(d['delta_m_max_kNm'],3)} kN·m nas metades de Lb (sem binário intermediário)"
     elif "m0_kNm" in d:
         momentos = f"M0 = {num(d['m0_kNm'],3)} kN·m e |Me − Md| = {num(d['delta_apoios_kNm'],3)} kN·m"
+        if d.get("aviso_superior"):
+            leitura += " " + d["aviso_superior"]
     else:
         momentos = f"MSd = {num(d['msd_kNm'],3)} kN·m"
     comprimento = "L" if "m0_kNm" in d else "Lb"

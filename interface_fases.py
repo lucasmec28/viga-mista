@@ -171,13 +171,17 @@ def _referencia_cb(form, dados, chave, faltas):
             faltas.append(dados["titulo"]+" • informe a origem de Cb acima de 1,00 ou adote 1,00.")
 
 
-def concretagem(form,p,nome,fy,unid,conv, *, confirmar_binario=None):
+def concretagem(form,p,nome,fy,unid,conv, *, confirmar_binario=None, recuperar_trechos=None):
     st.caption("Informe o esforço de cada sinal e sua condição de estabilidade no mesmo trecho e combinação. "
                "Registre outros trechos se o maior M e o maior Lb ocorrerem em locais diferentes. Zero explícito indica ausência desse sinal.")
     checks, detalhes, faltas = [], [], []
     momentos_obra = []
     for sinal,mesa in (("positivo","superior"),("negativo","inferior")):
         n = form.number_input("Trechos a verificar • momento "+sinal,1,10,1,key="obra/"+sinal+"/n")
+        recuperados = recuperar_trechos(sinal, n) if recuperar_trechos else []
+        if recuperados:
+            st.info(f"Momento {sinal} recuperado nos trechos {', '.join(recuperados)}. "
+                    "Confira os esforços e informe novamente as condições de estabilidade.")
         for i in range(n):
             titulo = f"Construção • momento {sinal} • trecho {i+1}"
             chave = f"obra/{sinal}/{i}"

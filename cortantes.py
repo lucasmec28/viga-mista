@@ -70,8 +70,9 @@ def cortes_lote(regioes, valores, binarios, locais, vrd):
     for comb,e,p,d,m in regioes:
         row = resumo.setdefault(comb, dict(combinacao=comb, vsd_kN=valores.get(comb),
                                             vrd_kN=vrd, secante=None, picos_com_binario_mm=[]))
-        if (comb,p) in binarios:
-            row["picos_com_binario_mm"].append(p)
+        if (comb,e,p,d,m) in binarios or (comb,p) in binarios:
+            if p not in row["picos_com_binario_mm"]:
+                row["picos_com_binario_mm"].append(p)
             continue
         pares = sorted([(e,0.), (p,m), (d,0.), *pontos[comb,p]])
         for (a,ma),(b,mb) in zip(pares,pares[1:]):

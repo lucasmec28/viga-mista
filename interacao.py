@@ -179,7 +179,7 @@ def ler_lote(conteudo, vao, *, pendencias=None):
     campos = next(leitor, (0, []))[1]
     if campos not in [c.strip().split(";") for c in (MODELO, MODELO_CORTE, MODELO_BINARIO)]:
         raise ValueError("Use o cabeçalho do modelo ELU. A sexta coluna é vsd_kN e a sétima, opcional, é binario.")
-    regioes, cortes, binarios = [], {}, set()
+    regioes, cortes, binarios, continuas = [], {}, set(), set()
     ordenadas = defaultdict(list)
     for numero, linha in linhas_diagnosticadas(leitor, pendencias):
         try:
@@ -193,8 +193,9 @@ def ler_lote(conteudo, vao, *, pendencias=None):
                 avisar_linha(ValueError(f"{comb} • repita o mesmo máximo de |VSd| do vão em todas as regiões. Linha {numero}."), pendencias)
                 v = max(v, cortes[comb])
             cortes[comb] = v
-        if salto:
-            binarios.add((comb,p))
+        # Uma declaração vale apenas para a linha lida, inclusive em um
+        # lote com picos coincidentes, ainda em diagnóstico provisório.
+        (binarios if salto else continuas).add(regiao)
         regioes.append(regiao)
         ordenadas[comb].append((e,d))
     if not regioes and not pendencias:
@@ -207,6 +208,10 @@ def ler_lote(conteudo, vao, *, pendencias=None):
     # Flexão, interação e cortante independem de como o projeto resolverá a sobreposição.
     # Não somar esforços nem contar duas vezes uma linha idêntica.
     regioes = list(dict.fromkeys(regioes))
+    if binarios & continuas:
+        avisar_linha(ValueError("Há declarações conflitantes de binário na mesma região. "
+                                "A linha sem salto mantém a verificação provisória por secantes."), pendencias)
+        binarios -= continuas
     return regioes, cortes, binarios
 
 

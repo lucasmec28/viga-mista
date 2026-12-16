@@ -400,6 +400,8 @@ def exibir(form):
             ficha = PINOS[marca]
             comercial = form.selectbox("Comprimento comercial Ø19 mm",ficha["comprimentos"],index=1,format_func=lambda v:f"{v} mm")
             st.markdown(f"[Catálogo do pino]({ficha['fonte']})")
+            if form.alternar_cota("fu do pino certificado (MPa)", marca.startswith("CISER"), "Fornecedor"):
+                st.info("Resistência do pino recuperada. Confira o certificado do lote antes de usar o valor.")
             if marca.startswith("CISER"):
                 st.caption(f"Código CISER {CISER_SD[comercial]}. Informe a resistência mínima especificada no certificado.")
                 fu = form.number_input("fu do pino certificado (MPa)",min_value=1.0,value=None,placeholder="Consultar certificado",
@@ -520,7 +522,10 @@ def exibir(form):
             afast = campo(PASSO_TRANSVERSAL,80,1) if grupo > 1 else 0.0
             if recuperado:
                 st.info(f"Espaçamento transversal recuperado para {grupo} pinos • {numero(afast)} mm. Confira a distribuição.")
-            sobre = grupo == 1 and form.checkbox("Pino alinhado diretamente sobre a alma",value=False)
+            alinhamento = "Pino alinhado diretamente sobre a alma"
+            if form.alternar_cota(alinhamento, grupo == 1, *GRUPO):
+                st.info("Posição do pino único recuperada. Confira o alinhamento sobre a alma no detalhe de montagem.")
+            sobre = grupo == 1 and form.checkbox(alinhamento,value=False)
             folgas_solda = None
             conferir_solda = False
             desvio_mesa = desvio_fundo = folga_min = None
@@ -989,7 +994,8 @@ def exibir(form):
                 st.info("Esforços de concretagem recuperados. Confira os trechos e os valores para o modelo atual. "
                         "Informe novamente as condições de estabilidade e as verificações complementares.")
             if checar_obra:
-                checks_obra, detalhes_fases, faltas_obra = concretagem(form,p,nome,fy,unid,conv, confirmar_binario=confirmar_excecao if completa else None)
+                checks_obra, detalhes_fases, faltas_obra = concretagem(form,p,nome,fy,unid,conv,
+                    confirmar_binario=confirmar_excecao if completa else None, recuperar_trechos=form.trechos_obra)
                 faltas.extend(faltas_obra)
             else:
                 faltas.append("Concretagem • falta verificar o perfil isolado.")
@@ -1705,6 +1711,8 @@ def exibir(form):
                        help=ajuda_campo("Cortante máximo"))
         if equilibrio["diagrama"]:
             diagrama = equilibrio["diagrama"]
+            if diagrama.get("aviso_superior"):
+                st.warning(diagrama["aviso_superior"])
             st.caption(f"Hipótese de carga uniforme no tramo • cortante máximo pelo diagrama de momentos "
                        f"{numero(diagrama['v_min_kN'],3)} kN. Confira o valor da mesma combinação no Robot.",
                        help=ajuda_campo("Cortante máximo"))
