@@ -1,6 +1,26 @@
 # Viga mista LRO
 
-Verificador Streamlit em português para viga de piso I com mesas centradas na alma, prismática, biapoiada ou com momentos negativos nos apoios, de alma cheia compacta, com steel deck e pinos de cabeça soldados através da fôrma. ABNT NBR 8800:2024 com a Errata 1 de 25/02/2025. Versão 0.8.7.
+Verificador Streamlit em português para viga de piso I com mesas centradas na alma, prismática, biapoiada ou com momentos negativos nos apoios, de alma cheia compacta, com steel deck e pinos de cabeça soldados através da fôrma. ABNT NBR 8800:2024 com a Errata 1 de 25/02/2025. Versão 0.8.10.
+
+## Revisão 0.8.10
+
+O limite de cortante pelo equilíbrio participa da utilização do caso principal e do lote. Para o serviço, a entrada opcional por combinação rara calcula a envoltória de tensões positivas de ambas as mesas com interação completa. A conferência da flecha total usa os zeros do próprio diagrama de serviço e a seção de referência da região negativa quando identificada.
+
+Ao reabrir um JSON, confira os resultados recalculados e as referências do modelo. Veja os [exemplos de entrada, limites e critérios da 0.8.10](docs/REVISAO_0810.md).
+
+## Revisão 0.8.9
+
+As verificações do lote ELU usam o cortante do vão por combinação. Inclua a coluna `vsd_kN` ao reabrir lotes antigos. A revisão confere o diagrama nos apoios, a geometria da nervura e a origem de Cb, conserva os valores de flecha por método e parcela, mantém reprovações de cortante durante o preenchimento e corrige a precisão das memórias e do Estudo.
+
+Consulte os [critérios, exemplos e referências da 0.8.9](docs/REVISAO_089.md).
+
+## Revisão 0.8.8
+
+**Confira as estações próximas dos zeros e do pico do diagrama em cada combinação do Robot.** Uma posição incompatível com a carga uniforme confirmada pode impedir o fechamento. O programa também exige coerência entre a interação e o número inteiro de pinos e recalcula o mínimo de flexão e interação do Estudo.
+
+Revise a declaração de seções críticas ao trocar de combinação ou de viga. Se os esforços antes da cura forem todos nulos, confira a condição construtiva e a referência do modelo. A memória de cálculo, as cotas do pino e a leitura dos diagramas de serviço também foram atualizadas.
+
+Consulte os [critérios e exemplos da 0.8.8](docs/REVISAO_088.md).
 
 ## Revisão 0.8.7
 
@@ -54,7 +74,7 @@ Veja os [12 pontos da revisão e os respectivos testes](docs/REVISAO_083.md).
 Passe o mouse sobre o ícone de interrogação ao lado dos campos para consultar a definição, a unidade e a referência. **Resultados e Robot → Símbolos e referências de cálculo** reúne as grandezas usadas nas verificações.
 
 - **Viga e laje** – Informe a cota da borda livre. Para um único pino no eixo da alma, o app aplica diretamente a menor cota conhecida quando todas as bordas estiverem definidas. Nos outros casos, confira o eixo do pino extremo e o laço aplicável.
-- **Conectores** – O app indica a faixa de altura instalada e uma sugestão geométrica arredondada. Confira a perda na soldagem. Abra **Medidas para este arranjo** para consultar os limites de espaçamento e de espessura da mesa. A faixa geométrica não inclui as folgas de execução.
+- **Conectores** – O app indica a faixa de altura instalada e uma sugestão geométrica arredondada. Confira a perda na soldagem. Abra **Medidas para este arranjo** para consultar os limites de espaçamento e de espessura da mesa. Por critério conservador, o app aplica o máximo de L.4.3.3 entre eixos nas duas direções. Ele vale oito vezes a altura total da laje e fica limitado a 915 mm nas nervuras perpendiculares à viga. A faixa transversal também considera a mesa, a abertura das nervuras paralelas e as folgas informadas.
 - **Nervuras paralelas** – Confira a largura livre no fundo, além de bF. Ao informar as cotas do trapézio, o app também verifica eventual estreitamento no topo. Para calcular folgas laterais, informe o desvio do centro do grupo em relação à mesa e à nervura e a folga exigida pelo procedimento de soldagem. Se essa conferência ficar externa, identifique o detalhe no fechamento.
 - **Nervuras perpendiculares** – O maior intervalo real entre estações determina a verificação das fixações. Quando houver fixações adicionais, informe o maior intervalo entre todas as fixações consecutivas. O cálculo uniforme de costura d-d requer pelo menos duas estações, passo constante e recuos de até um passo nas duas extremidades. Esse critério delimita o modelo do aplicativo. Fora dele, confira a transferência local e a costura em memória externa mesmo com a opção d-d desativada.
 - **Cargas concentradas e apoios** – O app calcula a resistência do aço à FLA para mesas iguais e alma compacta. Para mesas desiguais, forneça a resistência e sua referência. Nos apoios, confira M2 e MCL com sinal no mesmo diagrama, entre contenções efetivas. A inércia fissurada informada para o Robot e as tensões de serviço usam a mesma relação entre módulos.
@@ -142,13 +162,13 @@ O caso principal mostra, nos resultados e na memória, os conectores existentes 
 entre o pico positivo e cada ponto de momento nulo adjacente, com o grau disponível e o
 mínimo de L.2.3.1.1.2. Um trecho sem studs reprova o critério, em vez de ocultar os resultados.
 
-Para a mesma viga, use **Esforços e fases → Combinações adicionais · interação dos studs**
-e cole o CSV do modelo: `combinacao;zero_esq_mm;pico_mm;zero_dir_mm;msd_kNm`.
+Para a mesma viga, use **Esforços e fases → Combinações adicionais • flexão positiva, studs e cortante**
+e cole o CSV do modelo: `combinacao;zero_esq_mm;pico_mm;zero_dir_mm;msd_kNm;vsd_kN`.
 Importe regiões positivas por combinação, não a envoltória. É uma tabela resumida
 preparada a partir dos diagramas, não um importador direto de RTD nem do CSV bruto do Robot.
 Use a mesma geometria e a mesma distribuição de studs para todas as combinações do lote.
 O lote inclui flexão positiva, interação mínima, costura d-d quando aplicável e selecionada, e seções críticas sob cargas concentradas quando fornecidas em CSV separado.
-Verifique os apoios, o cortante e o ELS por caso. A memória identifica as combinações que governam a flexão, a interação e a costura calculada. O JSON guarda os resultados por trecho.
+Verifique os apoios e o ELS por caso. A memória identifica as combinações que governam a flexão, o cortante, a interação e a costura calculada. O JSON guarda os resultados por trecho.
 Sem confirmação de cobertura, o resultado não significa aprovação de todo o modelo.
 
 ## Fechamento com interação completa (0.8.0)

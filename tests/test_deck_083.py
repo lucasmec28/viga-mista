@@ -47,7 +47,8 @@ class Geometria(TestCase):
         with self.assertRaisesRegex(ValueError, "passo"):
             verifica(corte(topo_livre=212, largura_mh_real=135, passo=420))
         # Paredes escalonadas. bF pode ser diferente da largura real em hF/2.
-        self.assertEqual(verifica(corte(topo_livre=None, largura_mh_real=84, emh=32.5))["rp"], .60)
+        self.assertEqual(verifica(corte(topo_livre=None, largura_mh_real=84, emh=32.5,
+                                        paredes_retas=False))["rp"], .60)
 
     def test_F03_fundo_topo_medida_e_desvio(self):
         for d in (25, None):

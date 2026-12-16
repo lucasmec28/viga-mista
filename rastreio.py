@@ -2,14 +2,14 @@
 import hashlib
 import json
 
-META_IMPORTACAO = ("excecoes_conferidas", "cargas_area_entradas", "rastreabilidade_R27", "diagramas_flecha_ELS", "confirmacoes_els", "criterio_flecha",
+META_IMPORTACAO = ("escopo_sem_secoes_criticas", "escopo_zeros_els", "envoltoria_tensoes_csv", "excecoes_conferidas", "cargas_area_entradas", "rastreabilidade_R27", "diagramas_flecha_ELS", "confirmacoes_els", "criterio_flecha",
                    "referencia_modelo", "diagramas_ativos_els", "regioes_positivas_elu", "cobertura_interacao_elu", "estacoes_informadas", "referencias_fechamento", "secoes_criticas_lote_csv", "cobertura_secoes_criticas_lote")
 
 def origem_json(bytes_json):
     d = json.loads(bytes_json)
     origem = {k:d[k] for k in META_IMPORTACAO if k in d}
     for campo, limite in (("estacoes_informadas", 60_000), ("regioes_positivas_elu", 300_000),
-                          ("secoes_criticas_lote_csv", 300_000)):
+                          ("secoes_criticas_lote_csv", 300_000), ("envoltoria_tensoes_csv", 300_000)):
         valor = origem.get(campo)
         if valor is not None and (not isinstance(valor, str) or len(valor) > limite):
             raise ValueError(f"Conteúdo inválido em {campo}. O caso anterior foi preservado.")

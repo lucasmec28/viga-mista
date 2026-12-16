@@ -6,7 +6,7 @@ from ajudas import ajuda_campo
 from fechamento import ESTUDO, MODO
 from catalogos import BITOLAS, DECKS, MODOS_BF, PINOS
 
-VERSAO = "0.8.7"
+VERSAO = "0.8.10"
 FORMATO = "lro.viga-mista/1"
 LIMITE = 8_000_000
 VINCULO = "Vínculos da viga na fase final"
@@ -14,6 +14,8 @@ VAO = "Vão da viga entre eixos de apoio (mm)"
 FLECHA = "Conferir flecha relativa obtida no Robot"
 LIMITE_MM = "Limite aplicável à flecha verificada (mm)"
 CAMPOS_LIMITE = ("flecha/criterio", "flecha/divisor", LIMITE_MM)
+FATOR_KGF = "Conversão de 1 kgf para N"
+FATORES_KGF = (10.0, 9.80665)
 
 
 def modo_importacao(versao):
@@ -50,6 +52,52 @@ def _do_vinculo(campo):
                          "Inserir momentos de serviço por fase", "Flecha relativa compatível com a combinação (mm)"})
 
 
+def _validar_legado(campos):
+    """Não completar dados físicos de versões antigas com o exemplo da tela."""
+    unidade = campos.get("Unidade dos momentos")
+    if unidade not in ("kN·m", "kgf·m"):
+        raise ValueError("JSON legado sem unidade de momento válida. O caso anterior foi preservado.")
+    essenciais = {
+        "Identificação da viga ou combinação", "Perfil de aço", VAO, "fy do perfil (MPa)",
+        "Steel deck", "Altura total da laje sobre o topo da viga (mm)",
+        "Nervuras em relação à viga", "fck (MPa) · concreto de densidade normal",
+        "Fornecedor", "Comprimento comercial Ø19 mm", "Altura do pino após a solda (mm) • dado de projeto",
+        "Cobrimento superior requerido em projeto (mm)", "Pinos por estação transversal",
+        "Primeira estação a partir do apoio esquerdo (mm)", "Condição construtiva",
+    }
+    if unidade == "kgf·m":
+        essenciais.add(FATOR_KGF)
+    if campos.get(VINCULO) == "Biapoiada":
+        essenciais.update(("msd"+unidade, "Cortante máximo de cálculo em módulo (kN)",
+                           "Momento máximo no meio do vão"))
+        if campos.get("Momento máximo no meio do vão") is False:
+            essenciais.add("Distância do apoio esquerdo a M máximo (mm)")
+    else:
+        essenciais.update(("final/positivo/"+unidade, "final/vsd", "final/zero_e", "final/xmax",
+                           "final/zero_d", "final/esquerdo/msd/"+unidade, "final/direito/msd/"+unidade))
+    for lado in ("esquerdo", "direito"):
+        essenciais.add("lado"+lado)
+        criterio = campos.get("lado"+lado)
+        if criterio in ("Viga vizinha", "Viga vizinha e borda"):
+            essenciais.add(f"Eixo a eixo até a viga • {lado} (mm)")
+        if criterio in ("Borda livre", "Viga vizinha e borda"):
+            essenciais.add(f"Eixo até a borda • {lado} (mm)")
+    if campos.get("Perfil de aço") == "Entrada manual":
+        essenciais.update(("Altura d (mm)", "Largura da mesa inferior (mm)", "Largura da mesa superior (mm)",
+                           "Espessura da mesa inferior (mm)", "Espessura da mesa superior (mm)", "Espessura da alma (mm)"))
+    if campos.get("Nervuras em relação à viga") == "Paralelas":
+        essenciais.add("Espaçamento longitudinal (mm)")
+    else:
+        essenciais.add("Uma estação a cada quantas nervuras?")
+    if campos.get("Pinos por estação transversal") in (2, 3):
+        essenciais.add("Espaçamento transversal eixo a eixo (mm)")
+    if campos.get("concreto/origem_ec", "Informar valor de projeto") == "Informar valor de projeto":
+        essenciais.add("Módulo do concreto Ec (MPa)")
+    faltantes = essenciais - campos.keys()
+    if faltantes:
+        raise ValueError(f"JSON legado incompleto. Falta “{min(faltantes)}”. O caso anterior foi preservado.")
+
+
 def ler_caso(conteudo):
     if len(conteudo) > LIMITE:
         raise ValueError("O arquivo excede 8 MB.")
@@ -81,6 +129,10 @@ def ler_caso(conteudo):
             campos[k] = _linha_unica(v)
         if type(v) in (int,float) and not -1e18 <= v <= 1e18:
             raise ValueError("Valor numérico fora do intervalo suportado.")
+    # O fator fica no rascunho da sessão mesmo quando a unidade ativa é kN·m.
+    # Validá-lo agora evita descobrir um erro só depois de substituir o caso.
+    if FATOR_KGF in campos and campos[FATOR_KGF] not in FATORES_KGF:
+        raise ValueError(f"Valor inválido no JSON para “{FATOR_KGF}”. O caso anterior foi preservado.")
     largura_antiga = "Largura média útil da nervura bF (mm) • conferir no corte"
     if largura_antiga in campos:
         deck = campos.get("Steel deck")
@@ -167,6 +219,8 @@ def ler_caso(conteudo):
         if deck in DECKS and f"stud/mh_medida/{deck}" not in campos and origem in (MODOS_BF[0], MODOS_BF[2]):
             campos.setdefault(f"stud/mh_medida/{deck}", None)
             avisos.append("A menor folga do pino foi mantida. Informe a abertura real em hF/2 na guia Conectores para validá-la.")
+    if modo == "legado":
+        _validar_legado(campos)
     return campos, avisos
 
 
@@ -177,6 +231,7 @@ def migrar_010(d):
     if deck not in DECKS or marca not in PINOS or nome not in [*BITOLAS,"Entrada manual"]:
         raise ValueError("Catálogo desconhecido.")
     f = {"Identificação da viga ou combinação":d["viga"], "Perfil de aço":nome, "Steel deck":deck,
+         "Unidade dos momentos":"kN·m",
          "Fornecedor":marca, "Comprimento comercial Ø19 mm":c["comprimento_comercial"],
          "Vão da viga entre eixos de apoio (mm)":c["vao"], "fy do perfil (MPa)":c["fy"],
          "Altura total da laje sobre o topo da viga (mm)":c["altura_laje"],
@@ -287,6 +342,7 @@ class Formulario:
         rascunhos[de] = dict(
             campos=campos, momentos=momentos, vao=anterior.get(VAO), diagrama=diagrama,
             lote=sessao.get(f"lote_elu/{self.revisao}/{de}", ""),
+            tensoes=sessao.get(f"tensoes_els/{self.revisao}/{de}", ""),
             criticas=sessao.get(f"lote_criticas/{self.revisao}/{de}", ""))
 
         volta = rascunhos.pop(vinculo, {})
@@ -336,6 +392,23 @@ class Formulario:
 
     def checkbox(self,label,value=False,**kw):
         return self._campo("checkbox",label,value,lambda v:type(v) is bool,**kw)
+
+    def confirmar_escopo(self, label, campo, escopo, importado):
+        """Um aceite vale somente para o diagrama, o perfil e o lote conferidos."""
+        sessao = self.st.session_state
+        chave = self._chave(campo)
+        controle = f"escopo/{self.revisao}/{campo}"
+        anterior = sessao.get(controle)
+        inicial = self.iniciais.get(campo, False)
+        if type(inicial) is not bool:
+            raise ImportacaoInvalida(f"Valor inválido no JSON para o campo “{label}”.")
+        # Antes de desenhar o controle, revogue a declaração do escopo anterior.
+        # Se o campo estava desmarcado, uma nova marcação é uma ação explícita.
+        if anterior and anterior != escopo and sessao.get(chave):
+            sessao[chave] = False
+        confirmado = self.checkbox(label, key=campo, inicial=inicial and importado == escopo)
+        sessao[controle] = escopo if confirmado else None
+        return confirmado
 
     def text_input(self,label,value,**kw):
         return self._campo("text_input",label,value,lambda v:isinstance(v,str) and len(v)<=240,max_chars=240,**kw)
@@ -404,7 +477,7 @@ class Formulario:
         # O JSON inicializa os widgets uma única vez. Os rascunhos dos
         # vínculos ficam na sessão, separados dos campos ativos do JSON.
         iniciais = {}
-        fator = "Conversão de 1 kgf para N"
+        fator = FATOR_KGF
         if fator in self.valores or fator in self.iniciais:
             iniciais[fator] = self.valores.get(fator, self.iniciais.get(fator))
         self.st.session_state["iniciais"] = iniciais
@@ -412,6 +485,8 @@ class Formulario:
     def base_calculo(self):
         """Trocar apenas a unidade não altera as assinaturas das verificações."""
         dados = dict(self.valores)
+        # Uma declaração de cobertura do ELU não modifica a flecha física.
+        dados.pop("final/sem_secoes_criticas", None)
         dados["Unidade dos momentos"] = "kN·m"
         dados.pop("Conversão de 1 kgf para N", None)
         for campo, (chave, valor) in self.momentos_knm.items():

@@ -140,7 +140,10 @@ class ServicoNaTela(unittest.TestCase):
         self.assertFalse(self.dados()["alertas_pre_cura"])
         self.reabrir(self.dados())
         self.assertEqual(self.campo("Parcela de flecha").value,"Incremental")
-        self.mudar(**{"Parcela de flecha":"Total","#flecha_q_Pré":27.})
+        self.mudar(**{"Parcela de flecha":"Total"})
+        self.assertIsNone(self.dados()["flecha_por_momentos"])
+        self.mudar(**{"#flecha_q_Pré":27.,"#flecha_q_Pós-cura de longa":11.,
+                      "#flecha_q_Pós-cura de curta":28.})
         d = self.dados()
         self.assertFalse(d["alertas_pre_cura"])
         self.assertAlmostEqual(sum(d["flecha_por_momentos"]["parcelas_mm"]),51.94,2)

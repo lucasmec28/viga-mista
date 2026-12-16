@@ -133,7 +133,8 @@ class Obra(unittest.TestCase):
 
         p = Perfil.soldado(320,180,180,15,15,6)
         form = Form()
-        for padrao,v,esperado in ((UNIFORME,320,"PENDENTE"), (UNIFORME,420,"REPROVADO"),
+        # Mesmo com leitura insuficiente, o mínimo nominal de 420 kN supera VRd.
+        for padrao,v,esperado in ((UNIFORME,320,"REPROVADO"), (UNIFORME,420,"REPROVADO"),
                                   (CENTRAL,210,"ATENDE"), (CENTRAL,209,"PENDENTE")):
             form.valores.update({"obra/vsd":v, "obra/positivo/0/diagrama":padrao})
             with patch("interface_fases.st"):

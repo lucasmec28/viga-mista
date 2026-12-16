@@ -1,10 +1,12 @@
 """Resistência do perfil isolado e da seção fissurada. Comprimentos em mm, momentos em kN·m."""
-from math import ceil, isfinite, pi, sqrt
+from itertools import product
+from math import inf, isfinite, isqrt, nextafter, pi, sqrt
 
 from calculo import (E, GA, ValorCalculado, alma_compacta, esbeltez_ate, racional,
                      tensao_bloco_concreto, validar_fy_perfil)
 from propriedades_gerdau import TORSOES
 from materiais import validar_fy_armadura
+from interacao import TOL, minimo_inteiro
 
 G = 77_000.0
 ES_ARMADURA = 210_000.0  # MPa, NBR 6118, 8.3.5, na ausência de ensaio específico.
@@ -130,6 +132,36 @@ def _mesa_compacta(p, fy):
     return esbeltez_ate(p.bf, 2*racional(p.tf), fy, .38)
 
 
+def _mesa_ate_lr(p, nome, fy):
+    """D.2.8 f. Comparar λ⁴ para eliminar também a raiz de kc no soldado."""
+    lam = racional(p.bf)/(2*racional(p.tf))
+    fator = racional(E)/(racional(.70)*racional(fy))
+    if nome in TORSOES:
+        return lam**2 <= racional(.83)**2*fator
+    kc2 = 16*racional(p.tw)/racional(p.h_plana)
+    kc2 = min(racional(.76)**2, max(racional(.35)**2, kc2))
+    return lam**4 <= racional(.95)**4*fator**2*kc2
+
+
+def _esbeltez_reduzida(potencia, grau, limite):
+    """Compara λ² ou λ⁴ com os limites antes de arredondar a raiz.
+
+    A memória e o dimensionamento selecionam o ramo pela mesma λ. Se a
+    conversão para float ocultar de que lado está um valor, registrar o
+    vizinho representável daquele lado. Não admitir folga na fronteira.
+    """
+    lam = sqrt(potencia) if grau == 2 else sqrt(sqrt(potencia))
+    for corte in (.4, limite):
+        exato = racional(corte)**grau
+        if potencia == exato:
+            return corte
+        if potencia < exato and lam >= corte:
+            return nextafter(corte, 0.)
+        if potencia > exato and lam <= corte:
+            return nextafter(corte, inf)
+    return lam
+
+
 def limites_locais(p, nome, fy):
     """D.2.2, Tabela D.1 e D.2.8. Flexão pelo eixo forte de I/H duplamente simétrico."""
     teto = limite_fla(p, nome, fy)
@@ -151,7 +183,7 @@ def limites_locais(p, nome, fy):
         return (mpl-(mpl-mr)*(esbeltez-plastica)/(residual-plastica))/GA
     if _mesa_compacta(p, fy):
         flm = mpl/GA
-    elif lam <= lr:
+    elif _mesa_ate_lr(p, nome, fy):
         flm = interpolar(lam, lp, lr, .70*fy*w/1e6)
     else:
         flm = mcr/GA
@@ -225,7 +257,8 @@ def resistencia_aco(p, nome, fy, metodo, *, lb=None, cb=1.0, c2=0.0, zg=0.0, mcr
         elif metodo != CRITICO:
             raise ValueError("Selecione o método de estabilidade do trecho.")
         positivo(mcr,"momento crítico elástico")
-        lam = sqrt(mpl/mcr)
+        mpl_exato = _zx_simetrico(p, nome)*racional(fy)/1_000_000
+        lam = _esbeltez_reduzida(mpl_exato/racional(mcr), 2, 1.4)
         chi = 1.0 if lam <= .4 else (1-.49*(lam-.4) if lam <= 1.4 else 1/lam**2)
         dados.update(mcr=mcr, lam=lam)
     dados.update(chi=chi, mrd=min(chi*mpl,limite)/GA)
@@ -248,13 +281,100 @@ _CDIST_L1 = (
 
 def _interpolar(eixo, valores, x):
     for i, alto in enumerate(eixo[1:]):
-        if x <= alto:
-            t = (x-eixo[i])/(alto-eixo[i])
-            return valores[i] + t*(valores[i+1]-valores[i])
+        if x <= racional(alto):
+            inferior = racional(eixo[i])
+            t = (x-inferior)/(racional(alto)-inferior)
+            a, b = map(racional, valores[i:i+2])
+            return a + t*(b-a)
     raise ValueError("Sem intervalo para interpolação.")
 
 
-def cdist_l1(vao, ze, pico, zd, mpos, me, md):
+def _momento_biapoiado_l1(mpos, me, md):
+    """Conservar a escala do diagrama se o produto sob a raiz for quadrado."""
+    a, b = mpos+me, mpos+md
+    produto = a*b
+    raiz = racional(isqrt(produto.numerator))/isqrt(produto.denominator)
+    if raiz**2 != produto:
+        raiz = racional(sqrt(produto))
+    return (a+b+2*raiz)/4
+
+
+class PosicaoL1Incompativel(ValueError):
+    """O diagrama foi definido, mas as posições não pertencem à mesma combinação."""
+
+
+def _posicoes_l1(vao, mp, me, md):
+    """Zeros e vértice da parábola. Racionalizar as raízes próximas aos apoios."""
+    a, b, s = sqrt(mp+me), sqrt(mp+md), sqrt(mp)
+    escala = vao/(a+b)
+    ze = escala*me/(a+s) if me else 0.
+    zd = vao-escala*md/(b+s) if md else vao
+    return ze, escala*a, zd
+
+
+def cb_uniforme_l1(vao, lado, lb, cb, mp, me, md):
+    """5.4.2.3 a, Rm = 1, sob a carga uniforme declarada da Tabela L.1.
+
+    Os módulos de MA, MB e MC são tomados desde o extremo esquerdo do Lb
+    físico. O máximo em módulo está numa ponta ou no vértice, se interno.
+    Um fator manual menor é conservado. Nunca arredondar antes de calcular Mcr.
+    """
+    if lado not in ("esquerdo", "direito") or not 0 < lb <= vao:
+        raise ValueError("Cb • confira o apoio e o comprimento destravado dentro do vão.")
+    inicio, fim = (0.,lb) if lado == "esquerdo" else (vao-lb,vao)
+    k = (sqrt(mp+me)+sqrt(mp+md))**2
+    def modulo(x):
+        u = x/vao
+        return abs(k*u*(1-u)-me*(1-u)-md*u)
+    ma, mb, mc = [modulo(inicio+lb*i/4) for i in (1,2,3)]
+    pico = _posicoes_l1(vao,mp,me,md)[1]
+    maximo = max(modulo(inicio), modulo(fim), mp if inicio <= pico <= fim else 0.)
+    calculado = max(1., 12.5*maximo/(2.5*maximo+3*ma+4*mb+3*mc))
+    return dict(inicio_mm=inicio, fim_mm=fim, ma_kNm=ma, mb_kNm=mb, mc_kNm=mc,
+                mmax_kNm=maximo, cb_calculado=calculado, cb_informado=cb, cb_adotado=min(cb,calculado))
+
+
+def _validar_posicoes_l1(vao, lidas, momentos, estacoes, secoes, conv):
+    exatas = _posicoes_l1(vao, *momentos)
+    def lado(x, limite):
+        # Mesmos intervalos abertos da contagem positiva e negativa.
+        return -1 if x < limite-TOL else 1 if x > limite+TOL else 0
+    def mm(x):
+        return f"{x:.9f}".rstrip("0").rstrip(".").replace(".", ",")
+    indicacao = ("Tabela L.1 • para carga uniforme, os zeros e o pico seriam "
+                 + " / ".join(map(mm, exatas)) + " mm (zero, pico, zero). ")
+    conferir = ("Confira a combinação e as posições desde o apoio esquerdo. "
+                "Para outro diagrama, informe Mcr com distorção.")
+    # Uma estação coincidente não vale para nenhum dos dois lados. Conferir
+    # a identidade de cada estação mesmo quando a contagem total não muda.
+    for lido, exato in zip(lidas, exatas):
+        if lido == exato:
+            continue
+        for tipo, pontos in (("estação de pinos", estacoes), ("seção", secoes),
+                             ("extremidade do vão", (0., vao))):
+            for x in pontos:
+                if lado(x, lido) != lado(x, exato):
+                    raise PosicaoL1Incompativel(
+                        indicacao+f"A posição de {mm(lido)} mm muda a classificação da "
+                        f"{tipo} em x = {mm(x)} mm. "+conferir)
+    # Admitir leitura ao mm e arredondamento dos momentos a três casas na
+    # unidade de entrada. Zeros são monotônicos em cada momento. Para o pico,
+    # a razão (Mp + Me)/(Mp + Md) atinge os extremos nos vértices da caixa.
+    # Em todos os casos preservar o teto geométrico e a ordem das seções.
+    erro = max(abs(a-b) for a,b in zip(lidas,exatas))
+    tolerancia = .5 + .005 + 1e-9  # posição ao mm, vão a 0,01 mm e ruído numérico
+    if erro <= tolerancia:
+        return
+    e = .0005*conv
+    cantos = product(*[(max(0.,m-e), m+e) for m in momentos])
+    limites = [_posicoes_l1(vao,*v) for v in cantos if any(v)]
+    if (erro > max(1.,.001*vao)+1e-9 or any(
+            not min(valores)-tolerancia <= x <= max(valores)+tolerancia
+            for x, valores in zip(lidas,zip(*limites)))):
+        raise PosicaoL1Incompativel(indicacao+conferir)
+
+
+def cdist_l1(vao, ze, pico, zd, mpos, me, md, *, estacoes=(), secoes=(), conv=1.):
     """Carga uniforme em todo o tramo e extremos não positivos. Momentos em módulo.
 
     Com u = x/L, M(u) = Mpos - 4 M0 (u - upico)². Os valores nos extremos
@@ -264,23 +384,17 @@ def cdist_l1(vao, ze, pico, zd, mpos, me, md):
         raise ValueError("Cdist • informe os zeros, o pico positivo e os momentos dos dois apoios.")
     if min(me,md) < 0 or max(me,md) <= 0 or mpos <= 0 or not 0 <= ze < pico < zd <= vao:
         raise ValueError("Tabela L.1 • confira os momentos nos apoios e a região de momento positivo.")
-    a, b = sqrt(mpos+me), sqrt(mpos+md)
-    m0 = (a+b)**2/4
-    x = vao*a/(a+b)
-    semi = vao*sqrt(mpos)/(a+b)
-    # Tolerância de leitura para coordenadas exportadas em mm. A tabela é
-    # calculada pelos momentos, nunca pelo ajuste das posições informadas.
-    if max(abs(ze-(x-semi)), abs(pico-x), abs(zd-(x+semi))) > max(1., .001*vao):
-        sugestao = f"{x-semi:.1f} / {x:.1f} / {x+semi:.1f} mm".replace(".", ",")
-        raise ValueError(f"Tabela L.1 • para carga uniforme, os zeros e o pico seriam {sugestao} "
-                         "(zero, pico, zero). Confira a combinação. Para outro diagrama, informe Mcr com distorção.")
-    psi = max(me,md)/m0
-    razao = min(me,md)/max(me,md)
+    _validar_posicoes_l1(vao, (ze,pico,zd), (mpos,me,md), estacoes, secoes, conv)
+    mp, esq, direita = map(racional, (mpos, me, md))
+    m0 = _momento_biapoiado_l1(mp, esq, direita)
+    psi = max(esq,direita)/m0
+    razao = min(esq,direita)/max(esq,direita)
     if not _PSI_L1[0]-1e-9 <= psi <= _PSI_L1[-1]+1e-9:
         raise ValueError("Tabela L.1 • Ψ fora do intervalo de 0,50 a 2,50. Use Mcr com distorção.")
-    psi = min(_PSI_L1[-1], max(_PSI_L1[0], psi))
+    psi = min(racional(_PSI_L1[-1]), max(racional(_PSI_L1[0]), psi))
     por_linha = [_interpolar(_PSI_L1, linha, psi) for linha in _CDIST_L1]
-    valor = _interpolar(_RAZOES_L1, por_linha, razao)
+    valor = ValorCalculado(_interpolar(_RAZOES_L1, por_linha, razao))
+    m0, psi, razao = map(float, (m0, psi, razao))
     info = (f"M0 = {m0:.3f} kN·m, Ψ = {psi:.4f}, razão menor/maior = {razao:.4f}, "
             f"Cdist = {valor:.5f}").replace(".", ",")
     origem = "Tabela L.1 • carga uniforme em viga contínua, interpolação linear de L.2.5.5. " + info
@@ -322,21 +436,26 @@ def negativo_misto(c, r, nome, lado, area, fys, cobr_eixo, metodo, *, cdist=None
     desloc, desloc_k, hp = float(u), float(uk), float(h+2*u)
     braco = p.d/2+c.altura_laje-cobr_eixo
     msec = (fyd*(zx-p.tw*desloc**2)+ts*braco)/1e6
-    mcar = (c.fy*(zx-p.tw*desloc_k**2)+area*fys*braco)/1e6
+    braco_k = racional(p.d)/2+racional(c.altura_laje)-racional(cobr_eixo)
+    mcar_exato = (racional(c.fy)*(_zx_simetrico(p, nome)-racional(p.tw)*uk**2)
+                  + racional(area)*racional(fys)*braco_k)/1_000_000
+    mcar = float(mcar_exato)
     dados = dict(metodo=metodo, area=area, fys=fys, cobr_eixo=cobr_eixo, zx=zx, ts=ts/1000,
                  desloc=desloc, desloc_k=desloc_k, hp=hp, braco=braco, msec=msec, mcar=mcar)
     if metodo == DIST_SIMPL:
         positivo(cdist,"Cdist da tabela aplicável ao diagrama")
         if not 1 <= cdist <= 2:
             raise ValueError("Confira Cdist nas tabelas L.1/L.2 para análise elástica de viga contínua (1,00 a 2,00).")
-        if p.tf/p.tw > 3.5:
+        tf, tw, bf = map(racional, (p.tf, p.tw, p.bf))
+        if 2*tf > 7*tw:
             raise ValueError("tf/tw > 3,5. Use o Mcr da análise de estabilidade com distorção.")
-        ho = p.d-p.tf
-        lam = 2*sqrt(1+p.tw*ho/(4*p.bf*p.tf))*((c.fy/(E*cdist))**2*(ho/p.tw)**3*p.tf/p.bf)**.25
+        ho = racional(p.d)-tf
+        lam4 = (4+tw*ho/(bf*tf))**2*(racional(c.fy)/(racional(E)*racional(cdist)))**2*(ho/tw)**3*tf/bf
+        lam = _esbeltez_reduzida(lam4, 4, 1.5)
         dados.update(cdist=cdist)
     elif metodo == DIST_MCR:
         positivo(mcr,"Mcr com distorção")
-        lam = sqrt(mcar/mcr)
+        lam = _esbeltez_reduzida(mcar_exato/racional(mcr), 2, 1.5)
         dados.update(mcr=mcr)
     else:
         raise ValueError("Informe o método de estabilidade da seção mista negativa.")
@@ -348,4 +467,5 @@ def negativo_misto(c, r, nome, lado, area, fys, cobr_eixo, metodo, *, cdist=None
     else:
         raise ValueError("Apoio inválido.")
     n = c.pinos_linha*sum(ini+1e-7 < x < fim-1e-7 for x in r["posicoes"])
-    return dict(**dados, **secao, lam=lam, chi=chi, mrd=chi*msec, pinos=n, exigidos=ceil(ts/(r["q"]*1000)))
+    return dict(**dados, **secao, lam=lam, chi=chi, mrd=chi*msec, pinos=n,
+                exigidos=minimo_inteiro(ts/1000,r["q"]))

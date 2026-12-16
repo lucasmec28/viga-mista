@@ -27,6 +27,7 @@ class Nervura:
     fonte: str
     # Largura adicional para e_mh quando se usa uma cota inferior conservadora.
     fundo_conservador: float | None = None
+    topo_nominal: float | None = None
 
 
 _MEDIA_MF = "Largura média nominal da nervura interna da Metform."
@@ -41,10 +42,11 @@ NERVURAS = {
     "ArcelorMittal Perfilor • Polydeck 59S": Nervura(
         92, "Nervura interna padrão. Fundo = 58 mm e abertura superior nominal = 210 − 84 = 126 mm. "
         "Largura média nominal = (58 + 126)/2 = 92 mm.",
-        "https://api.aecweb.com.br/cls/catalogos/166/22957/polydeck-59s.pdf#page=2", 58),
+        "https://api.aecweb.com.br/cls/catalogos/166/22957/polydeck-59s.pdf#page=2", 58, 126),
 }
 
-MODOS_BF = ("Automático pelo modelo", "Calcular pelas cotas do trapézio", "Informar bF do projeto")
+MODOS_BF = ("Automático pelo modelo", "Calcular pelas cotas do trapézio", "Informar bF do projeto",
+            "Seção especial com paredes não retas")
 
 
 def largura_trapezio(fundo, topo):

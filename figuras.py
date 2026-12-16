@@ -5,6 +5,9 @@ from threading import Lock
 from matplotlib.figure import Figure
 from matplotlib.patches import Polygon, Rectangle
 
+from calculo import largura_meia_altura
+from formatacao import decimal_br
+
 ACO="#285368"
 LAJE="#bed1ce"
 PINO="#ad5422"
@@ -114,7 +117,7 @@ def secao(c,largura_definida=True):
         ("Alma · espessura",f"{n(p.tw)} mm"),
         ("Laje / nervura / capa",f"{n(topo)} / {n(hf)} / {n(topo-hf)} mm"),
         ("Pinos por estação",f"{c.pinos_linha} × Ø{c.diametro:g} mm  ·  h = {n(c.altura_pino)} mm"),
-        ("Largura da nervura bF",f"{n(c.bf_nervura)} mm"),
+        ("Largura da nervura bF",f"{decimal_br(c.bf_nervura,1)} mm"),
         ("Projeção / cobrimento",f"{n(c.altura_pino-hf)} / {n(topo-c.altura_pino)} mm"),
         ("Nervuras em relação à viga","Paralelas" if c.paralelo else "Perpendiculares")]):
         y=.86-j*.11
@@ -139,12 +142,12 @@ def longitudinal(c,r):
     if c.nulo_dir is not None:
         for x in (c.nulo_esq,c.fim_positivo):
             ax.vlines(x,-.22,.7,color=ACO,ls=":",lw=1.4)
-            ax.annotate(f"M = 0 · {n(x)} mm",(x,.7),xytext=(0,4),textcoords="offset points",ha="center",fontsize=8)
+            ax.annotate(f"M = 0 · {decimal_br(x,1)} mm",(x,.7),xytext=(0,4),textcoords="offset points",ha="center",fontsize=8)
         ax.plot([c.nulo_esq,c.fim_positivo],[-.12,-.12],color=TRACO,lw=2)
     ax.text(c.x_max,.94,"M máximo",ha="center",fontsize=9,color=TRACO)
     ax.text(0,-.48,"A  ·  0 mm",ha="left",fontsize=9)
     ax.text(c.vao,-.48,f"B  ·  {n(c.vao)} mm",ha="right",fontsize=9)
-    arranjo = "estações informadas" if c.estacoes_reais else f"passo {n(c.passo)} mm"
+    arranjo = "estações informadas" if c.estacoes_reais else f"passo {decimal_br(c.passo,1)} mm"
     ax.text(.5,-.16,f"{r['ne']} pinos entre o zero esquerdo e M+   ·   {r['nd']} entre M+ e o zero direito   ·   {arranjo}",
             transform=ax.transAxes,ha="center",fontsize=9,color=TEXTO)
     ax.set(xlim=(-.06*c.vao,1.06*c.vao),ylim=(-.60,1.20))
@@ -186,7 +189,7 @@ def _detalhe_paralelo(c,pitch):
                intervalos+n(c.afast_transv)+" entre eixos")
     y=-c.perfil.tf-.7*margem
     if c.fundo_livre is not None:
-        cota_h(ax,-baixo,baixo,y,0,"Fundo livre "+n(c.fundo_livre))
+        cota_h(ax,-baixo,baixo,y,0,"Fundo livre "+decimal_br(c.fundo_livre,1))
     else:
         ax.text(0,y,"Fundo livre a confirmar",ha="center",va="top",color=PINO,fontsize=9)
     ax.set_aspect("equal",adjustable="box")
@@ -197,8 +200,8 @@ def _detalhe_paralelo(c,pitch):
         ("Pinos por estação",f"{c.pinos_linha} × Ø{c.diametro:g} mm  ·  h = {n(c.altura_pino)} mm"),
         ("Ocupação dos fustes / desvio",f"{n(ocupacao)} / {n(desvio)} mm") if desvio else ("Ocupação dos fustes",f"{n(ocupacao)} mm"),
         ("Largura da mesa superior",f"{n(c.perfil.bf)} mm"),
-        ("Abertura livre no topo",f"{n(c.topo_livre)} mm" if c.topo_livre is not None else "A confirmar"),
-        ("bF adotada / passo",f"{n(c.bf_nervura)} / {n(pitch)} mm")]):
+        ("Abertura livre no topo",f"{decimal_br(c.topo_livre,1)} mm" if c.topo_livre is not None else "A confirmar"),
+        ("bF adotada / passo",f"{decimal_br(c.bf_nervura,1)} / {n(pitch)} mm")]):
         dados.text(0,.82-.15*j,titulo,fontsize=8,color="#536970")
         dados.text(0,.756-.15*j,valor,fontsize=9,color=TEXTO)
     limites=[("fundo",c.fundo_livre),("topo",c.topo_livre),("mesa",c.perfil.bf)]
@@ -226,7 +229,7 @@ def detalhe_deck(c,passo_nervuras,largura_mh=None,desvio=None):
                 and 0 < c.fundo_livre < pitch and 0 < c.topo_livre < pitch)
     largura = (c.largura_mh_real or largura_mh or c.bf_nervura)
     if trapezio:
-        largura = (c.fundo_livre + c.topo_livre)/2
+        largura = largura_meia_altura(c.fundo_livre, c.topo_livre)
     representavel=0 < largura < pitch
     meio=largura/2 if representavel else .36*pitch
     # O menor afastamento é desenhado à direita. No modo medido, a posição é ilustrativa.
@@ -261,22 +264,22 @@ def detalhe_deck(c,passo_nervuras,largura_mh=None,desvio=None):
     cota_v(ax,.55*pitch,0,c.altura_pino,x_pino+.8*c.diametro,"stud "+n(c.altura_pino))
     if representavel:
         rotulo = "Abertura em hF/2" if trapezio or c.largura_mh_real is not None else "Larg. adotada hF/2"
-        cota_h(ax,-meio,meio,-.115*pitch,c.hf/2,rotulo+" = "+n(largura))
+        cota_h(ax,-meio,meio,-.115*pitch,c.hf/2,rotulo+" = "+decimal_br(largura,1))
     else:
         ax.text(0,-.13*pitch,"Conferir a largura da nervura em relação ao passo",ha="center",color=PINO,fontsize=9)
     if cotar_emh:
         borda = x_pino+c.diametro/2
         cota_h(ax,borda,meio,c.hf/2,c.hf/2,"")
-        ax.annotate("eₘₕ "+n(c.emh),((borda+meio)/2,c.hf/2),xytext=(.59*pitch,.23*c.hf),
+        ax.annotate("eₘₕ "+decimal_br(c.emh,1),((borda+meio)/2,c.hf/2),xytext=(.59*pitch,.23*c.hf),
                     fontsize=8,color=TEXTO,va="center",ha="left",
                     bbox=dict(facecolor="white",alpha=.96,edgecolor="none",pad=.7),
                     arrowprops=dict(arrowstyle="-",color=TEXTO,lw=.8))
     else:
-        ax.text(0,max(c.hf,c.altura_laje,c.altura_pino)+.06*pitch,"eₘₕ informado: "+n(c.emh)+" mm · conferir posição no corte",ha="center",color=PINO,fontsize=8)
+        ax.text(0,max(c.hf,c.altura_laje,c.altura_pino)+.06*pitch,"eₘₕ informado: "+decimal_br(c.emh,1)+" mm · conferir posição no corte",ha="center",color=PINO,fontsize=8)
     ax.annotate(f"Ø{c.diametro:g}",(x_pino-c.diametro/2,c.altura_pino*.66),xytext=(-26,13),
                 textcoords="offset points",fontsize=9,color=PINO,ha="right",
                 arrowprops=dict(arrowstyle="->",color=PINO,lw=.8))
-    detalhe = (f"Fundo {n(c.fundo_livre)} mm · topo {n(c.topo_livre)} mm. Paredes retas e simétricas."
+    detalhe = (f"Fundo {decimal_br(c.fundo_livre,1)} mm · topo {decimal_br(c.topo_livre,1)} mm. Paredes retas e simétricas."
                if trapezio else "Inclinação da chapa esquemática. Confira o corte de projeto.")
     fig.text(.02,.012,f"Cotas em mm. Passo das nervuras {n(pitch)} mm. "+detalhe,size=8,color=TEXTO)
     return png(fig)

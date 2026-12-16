@@ -65,7 +65,7 @@ class Estado087(unittest.TestCase):
         ok = self.preparar(350.)
         self.assertEqual(ok["situacao"], "ATENDE")
         self.assertEqual(self.importar(ok), ok)
-        for versao in (None, "DESCONHECIDA", "0.8.6", "0.8.5"):
+        for versao in (None, "DESCONHECIDA", "0.8.7", "0.8.6", "0.8.5"):
             with self.subTest(versao=versao):
                 antigo = dict(ok)
                 if versao is None:
@@ -74,7 +74,8 @@ class Estado087(unittest.TestCase):
                     antigo["versão"] = versao
                 novo = self.importar(antigo)
                 self.assertEqual(novo["versão"], VERSAO)
-                self.assertEqual(novo["formulario"], ok["formulario"])
+                self.assertEqual(novo["formulario"], {**ok["formulario"], "final/sem_secoes_criticas":False})
+                self.assertIsNone(novo["escopo_sem_secoes_criticas"])
                 self.assertEqual(novo["situacao"], "PENDENTE")
                 self.assertFalse(novo["externos_confirmados"])
                 self.assertIsNone(novo["cobertura_interacao_elu"])
@@ -88,6 +89,7 @@ class Estado087(unittest.TestCase):
         d = self.rodar()
         self.assertFalse(d["externos_confirmados"])
         self.assertEqual(d["referencias_fechamento"]["referencias"], ok["referencias_fechamento"]["referencias"])
+        self.rodar(("Confirmei que não há", True))
         self.assertEqual(self.rodar(("O responsável", True), ("Confirmei no modelo", True)), ok)
 
     def test_c05_versao_ausente_preserva_entradas_recentes(self):

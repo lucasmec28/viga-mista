@@ -113,6 +113,7 @@ class InterfaceFechamento(unittest.TestCase):
             w(a,"text_input","Especificação do aço").set_value("Perfil do ensaio / R01")
             w(a,"radio","Nervuras em relação").set_value("Paralelas")
             w(a,"selectbox","A envoltória tem").select("Não")
+            w(a,"selectbox","Condição construtiva").select("Escorada conforme L.1.1.2 g")
             w(a,"checkbox","Confirmei que não há").check()
             w(a,"checkbox","Inserir momentos de serviço").check()
             w(a,"checkbox","Conferir flecha (ELS)").check()

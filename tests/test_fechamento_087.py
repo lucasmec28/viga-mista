@@ -85,7 +85,11 @@ class Fechamento087(TestCase):
         for v in (100.,640.):
             d=change({'obra/vsd':v})
             d=confirmar()
-            self.assertEqual(d['situacao'],'PENDENTE' if v==100 else 'REPROVADO')
+            # A secante de 640 kN também excede VRd quando o V informado é menor.
+            self.assertEqual(d['situacao'],'REPROVADO')
+            rotulo = "Construção • cortante mínimo" if v == 100 else "Construção • cortante do aço"
+            self.assertTrue(any(w["Verificação"]==rotulo and w["Resultado"]=="Não atende"
+                                for w in d["verificações"]))
             if v==100:
                 self.assertIn("640",d["pendente"][0])
                 self.assertTrue(d["externos_confirmados"])

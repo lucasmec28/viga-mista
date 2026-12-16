@@ -56,11 +56,12 @@ class EdicaoAposImportar(unittest.TestCase):
             self.app.number_input(key="vm/0/" + k).set_value(0.)
         self.rodar(("Perfil de aço", "W 200 × 31,3"), ("Especificação do aço", REFERENCIA),
                    ("Pinos por estação", 2), ("A envoltória tem", "Sim, verificado à parte"),
-                   ("Confirmei que não há", True), ("Inserir momentos de serviço", True),
+                   ("Inserir momentos de serviço", True),
                    ("Condição construtiva", "Escorada conforme L.1.1.2 g"), ("Conferir flecha (ELS)", True))
         self.rodar(("Referência da verificação em momento negativo", "NEG-V13-rev02-ELU"),
                    ("Zero esquerdo", 120.), ("Zero direito", 6350.), ("Pós-cura de curta", 45.),
                    ("M de carga uniforme em todo o vão · Pós-cura de curta", 45.))
+        self.rodar(("Confirmei que não há", True))
         for item in self.app.text_input:
             if str(item.key).startswith("fechamento/"):
                 item.set_value(REFERENCIA)
@@ -76,6 +77,9 @@ class EdicaoAposImportar(unittest.TestCase):
         self.assertEqual(revogado["situacao"], "PENDENTE")
         self.rodar(("Momento positivo máximo", 121.))
         retorno = self.rodar(("Momento positivo máximo", 120.))
+        self.assertFalse(retorno["formulario"]["final/sem_secoes_criticas"])
+        self.assertIsNone(retorno["escopo_sem_secoes_criticas"])
+        retorno = self.rodar(("Confirmei que não há", True))
         self.assertEqual(retorno, revogado)
         self.assertFalse(retorno["externos_confirmados"])
         self.assertIsNone(retorno["cobertura_interacao_elu"])

@@ -81,7 +81,7 @@ def intervalos_finais(form, p, nome, fy, apoios, vao, ze, xmax, zd, msd, unid, c
         if a["msd"] and not (a.get("aco") or a.get("mista")):
             return checks, detalhes, None  # pendência específica já emitida no apoio
     try:
-        limites = limites_internos(vao, ze, zd, apoios, conv)
+        limites = limites_internos(vao, ze, zd, apoios)
     except ValueError as erro:
         pendencia(str(erro))
         return checks, detalhes, None

@@ -2,11 +2,14 @@
 import csv
 from dataclasses import replace
 from io import StringIO
-from math import isfinite
+from fractions import Fraction
+from math import ceil, isfinite, nextafter
 from collections import defaultdict
 from bisect import bisect_left, bisect_right
 
 MODELO = "combinacao;zero_esq_mm;pico_mm;zero_dir_mm;msd_kNm\n"
+MODELO_CORTE = MODELO.rstrip() + ";vsd_kN\n"
+MODELO_BINARIO = MODELO_CORTE.rstrip() + ";binario\n"
 TOL = 1e-7
 REFERENCIA = "L.2.3.1.1.2"
 
@@ -33,36 +36,72 @@ def linhas_csv(conteudo):
 def contar(ordenadas, a, b, grupo):
     return (bisect_left(ordenadas, b-TOL) - bisect_right(ordenadas, a+TOL))*grupo if b-a>2*TOL else 0
 
-def por_lado(e, pico, d, ne, nd, q, fhd, minimo):
-    from math import ceil
-    n_req = max(0, ceil(minimo*fhd/q-1e-10))
-    return [dict(lado=lado, inicio_mm=a, fim_mm=b, n=n, minimo_pinos=n_req,
-                 eta=min(1.,n*q/fhd), minimo=minimo, atende=n*q/fhd+1e-9>=minimo)
-            for lado,a,b,n in (("esquerdo",e,pico,ne),("direito",pico,d,nd))]
+
+def minimo_inteiro(fhd, q, minimo=1.):
+    """Teto sem tolerância, com os decimais de cálculo das forças em kN."""
+    return ceil(Fraction(str(minimo)) * Fraction(str(fhd)) / Fraction(str(q)))
+
+
+def por_lado(e, pico, d, ne, nd, q, fhd, minimo, n_estudo=None):
+    """Usa a mesma decisão inteira para os dois lados e para o lote ELU."""
+    n_req = minimo_inteiro(fhd, q, minimo)
+    razao = Fraction(str(q)) / Fraction(str(fhd))
+    lados = []
+    for lado,a,b,n in (("esquerdo",e,pico,ne),("direito",pico,d,nd)):
+        exato = min(1, n*razao)
+        eta = float(exato)
+        # No limite entre dois floats, não exibir igualdade se faltar força.
+        if eta == 1 and exato < 1:
+            eta = nextafter(1., 0.)
+        if eta == minimo and n < n_req:
+            eta = nextafter(eta, 0.)
+        lados.append(dict(lado=lado, inicio_mm=a, fim_mm=b, n=n, minimo_pinos=n_req,
+                          eta=eta, minimo=minimo, atende=n>=n_req, n_estudo=n_estudo))
+    return lados
 
 def ler_regioes(conteudo, vao):
+    return ler_lote(conteudo, vao)[0]
+
+
+def ler_lote(conteudo, vao):
     """Uma linha por região positiva e combinação; origens em um único tramo."""
     if len(conteudo.encode("utf-8")) > 300_000:
         raise ValueError("A tabela ELU excede 300 kB.")
     leitor = linhas_csv(normalizar_lote(conteudo))
-    if next(leitor, (0, []))[1] != MODELO.strip().split(";"):
-        raise ValueError("Use as cinco colunas do modelo ELU, separadas por ponto e vírgula.")
-    regioes = []
+    campos = next(leitor, (0, []))[1]
+    if campos not in [c.strip().split(";") for c in (MODELO, MODELO_CORTE, MODELO_BINARIO)]:
+        raise ValueError("Use o cabeçalho do modelo ELU. A sexta coluna é vsd_kN e a sétima, opcional, é binario.")
+    regioes, cortes, binarios = [], {}, set()
     ordenadas = defaultdict(list)
     for numero, linha in leitor:
         if not any(c.strip() for c in linha):
             continue
-        if len(linha)!=5 or len(regioes)>=3000:
-            raise ValueError(f"Confira as cinco colunas e o limite de 3.000 regiões. Linha {numero}.")
+        if len(linha)!=len(campos) or len(regioes)>=3000:
+            raise ValueError(f"Confira as colunas do cabeçalho e o limite de 3.000 regiões. Linha {numero}.")
         comb=linha[0].strip()
         if not comb or len(comb)>80 or any(ord(ch)<32 for ch in comb):
             raise ValueError(f"Identifique a combinação na linha {numero}.")
         try:
-            e,p,d,m = (float(s.replace(",", ".")) for s in linha[1:])
+            e,p,d,m = (float(s.replace(",", ".")) for s in linha[1:5])
+            v = float(linha[5].replace(",", ".")) if len(linha)>5 and linha[5].strip() else None
         except ValueError as erro:
             raise ValueError(f"Valor numérico inválido na linha {numero}.") from erro
         if not all(map(isfinite,(e,p,d,m))) or not (0<=e<p<d<=vao and 0<m<=1e6):
             raise ValueError(f"Confira zeros, pico, vão e momento positivo (kN·m), linha {numero}.")
+        if min(p-e, d-p) <= TOL:
+            raise ValueError(f"Separe os zeros e o pico em mais de {TOL:g} mm na linha {numero}.")
+        if v is not None:
+            if not isfinite(v) or not 0<=v<=1e9:
+                raise ValueError(f"Use o módulo do cortante máximo em kN na linha {numero}.")
+            if comb in cortes and v != cortes[comb]:
+                raise ValueError(f"{comb} • repita o mesmo máximo de |VSd| do vão em todas as regiões.")
+            cortes[comb] = v
+        if len(linha)==7:
+            flag = linha[6].strip().lower()
+            if flag not in ("sim", "não", "nao", ""):
+                raise ValueError(f"Na coluna binario use sim ou não. Linha {numero}.")
+            if flag == "sim":
+                binarios.add((comb,p))
         regioes.append((comb,e,p,d,m))
         ordenadas[comb].append((e,d))
     if not regioes:
@@ -71,7 +110,7 @@ def ler_regioes(conteudo, vao):
         limites.sort()
         if any(d>e+TOL for (_,d),(e,_) in zip(limites,limites[1:])):
             raise ValueError(f"Regiões positivas duplicadas ou sobrepostas na combinação {comb}.")
-    return regioes
+    return regioes, cortes, binarios
 
 def verificar_lote(caso, regioes):
     """Refaz flexão positiva e interação com os dados de cada região, sem misturar extremos."""
@@ -116,16 +155,14 @@ def separar_secoes(entradas, pico, maximo):
     return adicionais, coincide
 
 
-def criticas_lote(caso, regioes, conteudo, mra):
-    """L.4.3.1 com QRd constante; os valores informados são da mesma combinação."""
-    from calculo import verifica, secao_critica
-    if len(conteudo.encode("utf-8"))>300_000 or not mra or not isfinite(mra) or mra<=0:
-        raise ValueError("Informe Ma,Rd para FLA e uma tabela de seções até 300 kB.")
+def leituras_lote(regioes, conteudo):
+    """Seções para equilíbrio, mesmo quando ainda falta Ma,Rd ou o pino."""
+    if len(conteudo.encode("utf-8"))>300_000:
+        raise ValueError("Use uma tabela de seções até 300 kB.")
     leitor = linhas_csv(normalizar_lote(conteudo))
     if next(leitor, (0, []))[1]!=MODELO_CRITICAS.strip().split(";"):
         raise ValueError("Use o cabeçalho de seções críticas do lote.")
     mapa={(comb,p):(e,d,m) for comb,e,p,d,m in regioes}
-    cache={}
     res=[]
     vistas=defaultdict(list)
     quantidade=0
@@ -154,13 +191,28 @@ def criticas_lote(caso, regioes, conteudo, mra):
             if abs(msd-m)>1e-6:
                 raise ValueError("O momento na seção coincidente precisa ser igual ao do pico.")
             continue
-        if k not in cache:
-            c=replace(caso,nulo_esq=e,x_max=pico,nulo_dir=d,msd=m)
-            cache[k]=(c,verifica(c))
-        req,disp=secao_critica(*cache[k],x,msd,mra)
-        res.append(dict(combinacao=comb,pico_mm=pico,secao_mm=x,msd_kNm=msd,requeridos=req,disponiveis=disp))
+        res.append(dict(combinacao=comb,pico_mm=pico,secao_mm=x,msd_kNm=msd))
     if not vistas:
         raise ValueError("Nenhuma seção crítica do lote foi informada.")
+    return res
+
+
+def criticas_lote(caso, regioes, conteudo, mra):
+    """L.4.3.1 com QRd constante e leituras da mesma combinação."""
+    from calculo import verifica, secao_critica
+    if not mra or not isfinite(mra) or mra<=0:
+        raise ValueError("Informe Ma,Rd para FLA e uma tabela de seções até 300 kB.")
+    mapa = {(comb,p):(e,d,m) for comb,e,p,d,m in regioes}
+    cache = {}
+    res = leituras_lote(regioes, conteudo)
+    for item in res:
+        k = item["combinacao"],item["pico_mm"]
+        if k not in cache:
+            e,d,m = mapa[k]
+            c = replace(caso,nulo_esq=e,x_max=k[1],nulo_dir=d,msd=m)
+            cache[k] = (c,verifica(c))
+        req,disp = secao_critica(*cache[k],item["secao_mm"],item["msd_kNm"],mra)
+        item.update(requeridos=req,disponiveis=disp)
     return res
 
 

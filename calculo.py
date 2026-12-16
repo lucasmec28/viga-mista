@@ -5,7 +5,7 @@ from fractions import Fraction
 from functools import lru_cache
 from math import ceil, floor, isfinite, pi, sqrt
 
-from interacao import contar, por_lado
+from interacao import contar, minimo_inteiro, por_lado
 from materiais import validar_fy_armadura
 
 E = 200_000.0
@@ -154,6 +154,7 @@ class Caso:
     desvio_mesa: float | None = None
     folga_solda: float | None = None  # exigida no plano de solda, não ao longo de todo o fuste
     eixos_projeto: bool = False  # lista de projeto sobre nervuras com emendas fora da malha nominal
+    paredes_retas: bool = True  # em corte parcial, declarar False para uma seção especial
 
     @property
     def largura_fustes(self):
@@ -255,7 +256,7 @@ def largura_meia_altura(fundo, topo):
 
 
 def geometria_nervura(c, passo_minimo=None):
-    """Trapézio simétrico. Com paredes retas a menor folga do fuste ocorre num dos extremos."""
+    """Fundo e topo juntos definem o trapézio. Em cortes parciais, a hipótese é explícita."""
     fundo, topo, largura = c.fundo_livre, c.topo_livre, c.largura_mh_real
     desvio = c.desvio_stud
     if largura is not None and (not isfinite(largura) or largura <= 0):
@@ -268,6 +269,31 @@ def geometria_nervura(c, passo_minimo=None):
         if passo is not None and (not isfinite(passo) or passo <= 0 or
                 any(v is not None and v >= passo for v in (c.bf_nervura, fundo, topo, largura))):
             raise ValueError(f"As aberturas da nervura devem ser menores que o passo entre duas nervuras ({passo:g} mm). Confira o corte e a modulação da fôrma.")
+        if passo is not None and c.paredes_retas and largura is None and fundo is not None and topo is None:
+            # L.2.6.1 b. bF pode ter sido reduzida. Trata-se de um limite
+            # para o topo, não de uma cota real de montagem ou soldagem.
+            minimo = 2*racional(c.bf_nervura) - racional(fundo)
+            if minimo >= racional(passo):
+                limite = (racional(fundo)+racional(passo))/2
+                raise ValueError(f"Com fundo de {fundo:g} mm, bF de {c.bf_nervura:g} mm exige topo "
+                                 f"de pelo menos {float(minimo):g} mm, incompatível com o passo de {passo:g} mm. "
+                                 f"Em paredes retas, bF deve ser menor que {float(limite):g} mm. "
+                                 "Informe as cotas reais do trapézio e confira a quantidade de pinos por estação "
+                                 "em L.2.6.1 b e L.2.6.3 c.")
+    if c.paredes_retas and largura is not None:
+        if fundo is not None:
+            implicito = 2*racional(largura) - racional(fundo)
+            if implicito <= 0 or any(p is not None and implicito >= racional(p)
+                                     for p in (c.passo_nervuras, passo_minimo)):
+                raise ValueError(f"Com fundo de {fundo:g} mm e abertura de {largura:g} mm em hF/2, "
+                                 f"o topo do trapézio teria {float(implicito):g} mm. A abertura deve "
+                                 "ser positiva e menor que o passo. Confira o corte em Viga e laje.")
+            if topo is None and racional(c.bf_nervura) > implicito:
+                raise ValueError(f"A largura bF supera a abertura de {float(implicito):g} mm no topo "
+                                 "do trapézio deduzida do fundo e da largura em hF/2.")
+        if (fundo is None or topo is None) and racional(c.bf_nervura) > racional(largura):
+            raise ValueError(f"Em paredes retas, a largura bF não pode superar os {largura:g} mm "
+                             "livres em hF/2. Confira as medidas ou informe a seção especial em Viga e laje.")
     if fundo is not None and topo is not None:
         media = largura_meia_altura(fundo, topo)
         if largura is not None and abs(largura - media) > 1e-7:
@@ -281,7 +307,11 @@ def geometria_nervura(c, passo_minimo=None):
         limite = (racional(largura) - racional(c.diametro))/2
         if limite < 0:
             raise ValueError("A abertura na meia altura é menor que o diâmetro do fuste.")
-        if c.emh + (desvio or 0) > limite + 1e-9:
+        # A cota de entrada deve caber sem tolerância. Quando o desvio é
+        # conhecido, e_mh é redundante e pode conter resíduo de cálculo.
+        # Nesse caso as duas folgas de Rp são recalculadas pelas cotas.
+        cota = racional(c.emh if desvio is None else desvio)
+        if cota > limite or (desvio is not None and c.emh + desvio > limite + 1e-9):
             raise ValueError("A menor folga eₘₕ é incompatível com o fuste e a abertura em hF/2. Confira o corte e os dois sentidos de cisalhamento.")
         if desvio is None:
             desvio = float(max(0, limite - racional(c.emh)))
@@ -303,6 +333,45 @@ def esbeltez_ate(h, t, fy, coeficiente, k=1):
 def alma_compacta(p, fy):
     """Limite inclusivo de L.1.1.2 c e da Tabela D.1 para alma simétrica."""
     return esbeltez_ate(p.h_plana, p.tw, fy, 3.76)
+
+
+def minimo_estudo(c, q, fhd, n_integral, flexao):
+    """Menor quantidade por lado para flexão e interação, com o mesmo QRd.
+
+    A cada estação, a compressão na laje e MRd crescem até a interação
+    completa. Assim, cr e o mínimo de interação não aumentam. A busca
+    binária considera estações inteiras e não substitui o detalhamento.
+    """
+    # O fechamento também importa o núcleo de cálculo. A importação local
+    # permite usar a mesma comparação de momentos sem duplicar a tolerância.
+    from fechamento import atende_criterio
+    grupo = c.pinos_linha
+
+    def atende(estacoes):
+        n = estacoes*grupo
+        try:
+            _, mrd, eta_min = flexao(n)
+        except ValueError:
+            # Em seções assimétricas, a linha neutra de um arranjo com
+            # menos conectores pode atingir a mesa inferior, fora do método.
+            return False
+        return atende_criterio(c.msd, mrd, "kN·m") and n >= minimo_inteiro(fhd, q, eta_min)
+
+    a, b = 0, (n_integral+grupo-1)//grupo
+    if not atende(b):
+        return None
+    while b-a > 1:
+        meio = (a+b)//2
+        if atende(meio):
+            b = meio
+        else:
+            a = meio
+    return b*grupo
+
+
+def espacamento_maximo(altura_laje, paralelo):
+    """L.4.3.3. Por critério conservador, o limite vale nas duas direções."""
+    return 8*altura_laje if paralelo else min(8*altura_laje, 915)
 
 
 def verifica(c):
@@ -380,7 +449,7 @@ def verifica(c):
     # Sem a largura real, o maior Rp possível envolve ambos os sentidos.
     rp_max = 0.75 if emh_max is None or emh_max >= 50 else 0.60
     if emh_max is not None:
-        emh_max = float(emh_max)
+        emh_max = ValorCalculado(emh_max)
     qs_max = rg*rp_max*area_pino*c.fu_pino/GCS
     q_max = min(qc, qs_max)
     # Hipótese do modelo uniforme, não limite normativo para o recuo do apoio.
@@ -404,15 +473,24 @@ def verifica(c):
     fyd = c.fy/GA
     tensao_bloco = tensao_bloco_concreto(c.fck)
     fhd = min(p.area*fyd, tensao_bloco*b*tc)
-    comp = min(n*q, fhd)
-    eta = comp/fhd
-    bloco = comp/(tensao_bloco*b)
-    mrd = momento_plastico(p, fyd, comp, bloco, c.altura_laje)
-    cr = max(0.7, c.msd/mrd)
+    q_kN, fhd_kN = q/1000, fhd/1000
+    n_integral = minimo_inteiro(fhd_kN, q_kN)
     rho = p.rho
     eta0 = 1-E/(580*c.fy)*(0.75-0.45*rho-(0.030-0.015*rho)*c.le_positivo/1000)
-    eta_min = min(1, max(0.4*cr*(1+0.8*rho), (1 if c.escorada else 0.85)*cr**2*eta0))
+
+    def flexao(pinos):
+        comp = fhd if pinos >= n_integral else min(pinos*q, fhd)
+        bloco = comp/(tensao_bloco*b)
+        mrd = momento_plastico(p, fyd, comp, bloco, c.altura_laje)
+        cr = max(0.7, c.msd/mrd)
+        eta_min = min(1, max(0.4*cr*(1+0.8*rho), (1 if c.escorada else 0.85)*cr**2*eta0))
+        return bloco, mrd, eta_min
+
+    bloco, mrd, eta_min = flexao(n)
     eta_requerida = 1.0 if c.exige_completa else eta_min
+    n_estudo = None if c.exige_completa else minimo_estudo(c, q_kN, fhd_kN, n_integral, flexao)
+    trechos = por_lado(c.nulo_esq, c.x_max, c.fim_positivo, ne, nd, q_kN, fhd_kN, eta_requerida, n_estudo)
+    eta = min(t["eta"] for t in trechos)
     vrd = cortante_aco(p,c.fy)
     checks = [
         ("Momento positivo", c.msd, mrd, "kN·m", "L.2.3.1.1"),
@@ -428,12 +506,13 @@ def verifica(c):
         ("Altura instalada mínima", 4*c.diametro, c.altura_pino, "mm", "L.4.1"),
         ("Altura instalada × comprimento comercial", c.altura_pino, c.comprimento_comercial, "mm", "Geometria"),
     ]
+    maximo_eixos = espacamento_maximo(c.altura_laje, c.paralelo)
     if intervalos:
         checks.append(("Espaçamento longitudinal mínimo", 4*c.diametro, passo_min, "mm", "L.4.3.4"))
-        checks.append(("Espaçamento longitudinal máximo", passo_max,
-                       min(8*c.altura_laje, float('inf') if c.paralelo else 915), "mm", "L.4.3.3"))
+        checks.append(("Espaçamento longitudinal máximo", passo_max, maximo_eixos, "mm", "L.4.3.3"))
     if c.pinos_linha > 1:
         checks.append(("Espaçamento transversal mínimo", 4*c.diametro, c.afast_transv, "mm", "L.4.3.4"))
+        checks.append(("Espaçamento transversal máximo", c.afast_transv, maximo_eixos, "mm", "L.4.3.3"))
     # A projeção na mesa independe do sentido da nervura e da dispensa de
     # d ≤ 2,5 tf. O contorno do fuste deve caber inclusive no caso de um pino.
     ocupado_mesa = (c.pinos_linha-1)*c.afast_transv+c.diametro+2*(c.desvio_mesa or 0.)
@@ -462,14 +541,14 @@ def verifica(c):
         checks.append(("Diâmetro × espessura da mesa", c.diametro, 2.5*p.tf, "mm", "L.4.4.1"))
     if passo_fix is not None:
         checks.append(("Fixações da fôrma contra arrancamento", passo_fix, 450, "mm", "L.2.6.2 b"))
-    return dict(b=b, tc=tc, q=q/1000, qc=qc/1000, qs=qs/1000, rg=rg, rp=rp, ne=ne, nd=nd,
+    return dict(b=b, tc=tc, q=q_kN, qc=qc/1000, qs=qs/1000, rg=rg, rp=rp, ne=ne, nd=nd,
                 b_esq=b_esq, b_dir=b_dir, malha=malha,
                 emh_max=emh_max, rp_max=rp_max, qs_max=qs_max/1000, q_max=q_max/1000,
                 desvio_nervura=desvio_nervura, folgas_nervura=folgas_nervura,
                 malha_uniforme=uniforme, passo_min=passo_min, passo_max=passo_max, passo_fix_forma=passo_fix,
-                n_total=len(posicoes)*c.pinos_linha, posicoes=posicoes, fhd=fhd/1000,
-                n_integral=ceil(fhd/q), eta=eta, eta_min=eta_min, eta_requerida=eta_requerida, bloco=bloco, mrd=mrd, vrd=vrd,
-                interacao_trechos=por_lado(c.nulo_esq,c.x_max,c.fim_positivo,ne,nd,q,fhd,eta_requerida),
+                n_total=len(posicoes)*c.pinos_linha, posicoes=posicoes, fhd=fhd_kN,
+                n_integral=n_integral, eta=eta, eta_min=eta_min, eta_requerida=eta_requerida, bloco=bloco, mrd=mrd, vrd=vrd,
+                interacao_trechos=trechos,
                 curta=rigidez(p,b,tc,c.hf,E/c.ec,eta), longa=rigidez(p,b,tc,c.hf,3*E/c.ec,eta),
                 checks=checks)
 

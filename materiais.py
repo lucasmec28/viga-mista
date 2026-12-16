@@ -1,6 +1,8 @@
 """Origem da rigidez do concreto e compatibilidade dos pinos Ø19."""
 from math import sqrt
 
+from formatacao import decimal_br
+
 
 EC_PROJETO = "Informar valor de projeto"
 EC_AGREGADO = "Calcular pelo agregado"
@@ -56,19 +58,20 @@ def campos_ec(form, fck, numero):
             help="Informe o Ec secante do projeto. O valor digitado permanece ao trocar o fck. "
                  "Revise a combinação e registre a fonte em Resultados e Robot.")
         rascunho["ec"] = ec
-        origem = f"Ec de projeto informado para fck de {numero(fck)} MPa."
+        fck_txt, ec_txt = decimal_br(fck), decimal_br(ec)
+        origem = f"Ec de projeto informado para fck de {fck_txt} MPa."
         baixo, alto = modulo_secante(fck,"Arenito"), modulo_secante(fck,"Basalto ou diabásio")
-        st.caption(f"Para fck de {numero(fck)} MPa, a estimativa aos 28 dias varia de "
+        st.caption(f"Para fck de {fck_txt} MPa, a estimativa aos 28 dias varia de "
                    f"{numero(baixo)} a {numero(alto)} MPa conforme a brita. O Ec informado permanece "
                    "ao mudar o fck. Confira a fonte ao fechar o projeto.")
         if not baixo-.005 <= ec <= alto+.005:
-            aviso = (f"Ec de {numero(ec)} MPa fora da faixa estimada para fck de {numero(fck)} MPa "
+            aviso = (f"Ec de {ec_txt} MPa fora da faixa estimada para fck de {fck_txt} MPa "
                      "(NBR 8800, 4.6.3.1). Confira a unidade e o ensaio ou escolha Calcular pelo agregado.")
             avisos.append(aviso)
             st.warning(aviso)
         exigencias.append(("modulo_ec", "Origem do Ec informado para o concreto adotado",
-            f"Identifique o documento e o item que sustentam Ec de {numero(ec)} MPa para fck de "
-            f"{numero(fck)} MPa. Confira a idade do concreto e o agregado. Se o valor divergir da "
+            f"Identifique o documento e o item que sustentam Ec de {ec_txt} MPa para fck de "
+            f"{fck_txt} MPa. Confira a idade do concreto e o agregado. Se o valor divergir da "
             "estimativa, registre a justificativa técnica. Ver NBR 8800, 4.6.3.1 a–b."))
     dados = dict(origem_ec=origem, fck_MPa=fck, ec_MPa=ec, agregado=agregado,
                  alfa_e=AGREGADOS.get(agregado), orientacoes=avisos, boletim_hard=None)

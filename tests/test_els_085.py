@@ -126,7 +126,11 @@ class ELSNaTela(unittest.TestCase):
         self.assertTrue(any("incremento negativo" in cell.text for t in doc.tables for r in t.rows for cell in r.cells))
 
     def test_efeito_lento_incluido_uma_vez(self):
-        d = self.rodar(("Parcela de flecha","Incremental"),("Divisor do vão",8000/15),
+        novo = self.rodar(("Parcela de flecha","Incremental"))
+        self.assertIsNone(novo["flecha_por_momentos"])
+        self.assertEqual(self.campo("M de carga concentrada no centro · Pós-cura de curta").value, 0.)
+        self.assertEqual(self.campo("M de carga uniforme em todo o vão · Pós-cura de longa").value, 0.)
+        d = self.rodar(("Divisor do vão",8000/15),
                        ("M de carga concentrada no centro · Pós-cura de curta",155.),
                        ("M de carga uniforme em todo o vão · Pós-cura de longa",0.))
         self.assertIsNone(d["flecha_por_momentos"])
@@ -148,7 +152,12 @@ class ELSNaTela(unittest.TestCase):
         self.assertFalse(any("caso anterior" in msg.value for msg in self.a.error))
         self.assertEqual(self.exportar()["flecha_por_momentos"],f)
         d = self.rodar(("Parcela de flecha","Total"))
+        self.assertIsNone(d["flecha_por_momentos"])
+        self.assertTrue(any("momentos para a flecha" in m for m in d["pendente"]))
+        d = self.rodar(("M de carga concentrada no centro · Pós-cura de curta",50.),
+                       ("M de carga uniforme em todo o vão · Pós-cura de longa",35.))
         self.assertNotIn("efeito_residual_mm",d["flecha_por_momentos"])
+        self.assertAlmostEqual(sum(d["flecha_por_momentos"]["parcelas_mm"]),9.499,delta=.001)
 
 
 if __name__ == "__main__":

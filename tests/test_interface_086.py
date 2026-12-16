@@ -6,11 +6,11 @@ from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
 
-from interacao import MODELO, MODELO_CRITICAS
+from interacao import MODELO_CORTE, MODELO_CRITICAS
 
 
 APP = Path(__file__).resolve().parents[1] / "app.py"
-LOTE = MODELO + "C1;0;4250;8500;"
+LOTE = MODELO_CORTE + "C1;0;4250;8500;"
 SECOES = MODELO_CRITICAS + "C1;4250;2125;20"
 
 
@@ -78,7 +78,9 @@ class Interface086(unittest.TestCase):
     def test_b04_regioes_com_prefixo_calculadas_antes_e_depois_do_json(self):
         for prefixo, valor, esperado in (("\n", "40", "ATENDE"), (" ", "150", "REPROVADO")):
             with self.subTest(prefixo=prefixo, momento=valor):
-                self.editar(("Regiões positivas", prefixo + LOTE + valor))
+                self.editar(("Regiões positivas", prefixo + LOTE + valor + ";75"))
+                self.assertFalse(self.campo("Confirmei que não há").value)
+                self.editar(("Confirmei que não há", True))
                 antes = self.fechar()
                 depois = self.reabrir()
                 self.assertEqual(len(antes["interacao_lote"]), 2)
@@ -87,9 +89,10 @@ class Interface086(unittest.TestCase):
                 self.assertEqual(antes, depois)
 
     def test_b04_lote_invalido_nao_admite_fechamento(self):
-        self.editar(("Regiões positivas", LOTE + "40"))
+        self.editar(("Regiões positivas", LOTE + "40;25"))
+        self.editar(("Confirmei que não há", True))
         self.assertEqual(self.fechar()["situacao"], "ATENDE")
-        self.editar(("Regiões positivas", LOTE + "invalido"))
+        self.editar(("Regiões positivas", LOTE + "invalido;25"))
         dados = self.fechar()
         self.assertIn("Interação em lote", " ".join(dados["pendente"]))
         self.assertEqual(dados["situacao"], "PENDENTE")
@@ -101,7 +104,7 @@ class Interface086(unittest.TestCase):
         self.assertEqual(dados, self.reabrir())
 
     def test_b04_secoes_criticas_com_prefixo_e_com_erro(self):
-        self.editar(("Há cargas concentradas", True), ("Regiões positivas", LOTE + "40"))
+        self.editar(("Há cargas concentradas", True), ("Regiões positivas", LOTE + "40;25"))
         self.editar(("Seção 1 • momento", 20.), ("Seções críticas do lote", " \n" + SECOES))
         antes = self.fechar()
         depois = self.reabrir()

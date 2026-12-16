@@ -11,9 +11,14 @@ ESTUDO = "Estudo • avaliar interação parcial"
 MODO = "Critério de fechamento"
 
 
+def atende_criterio(s, d, un):
+    """Em interação, qualquer déficit de η já exige mais um pino."""
+    return s <= d if un == "fração" else s <= d + 1e-9
+
+
 def situacao(checks, pendencias, externas):
     """Conclusão comum à tela, ao JSON e às memórias. Uma falha prevalece sobre pendências."""
-    if any(s > d + 1e-9 for _,s,d,_,_ in checks):
+    if any(not atende_criterio(s, d, un) for _,s,d,un,_ in checks):
         return "REPROVADO"
     if not checks or pendencias or externas:
         return "PENDENTE"
@@ -21,7 +26,7 @@ def situacao(checks, pendencias, externas):
 
 REFERENCIAS = (
     ("modelo","Modelo e combinações","Análise e envoltórias de construção, ELU e ELS, inclusive vínculos, retirada das escoras, carregamentos relevantes e efeitos locais."),
-    ("detalhe","Conectores, costura e ligações","Detalhe de modulação, pinos, solda, costura em superfícies aplicáveis, ancoragem, laços de borda e transmissão de esforços/estabilidade dos apoios."),
+    ("detalhe","Conectores, costura e ligações","Detalhe de modulação, pinos, certificado do lote e resistência especificada, solda, costura em superfícies aplicáveis, ancoragem, laços de borda e transmissão de esforços/estabilidade dos apoios."),
     ("laje","Laje e verificações de serviço","Verificação da fôrma e da laje (Anexo N), fissuração, vibração e outros critérios de serviço aplicáveis."),
 )
 
@@ -53,7 +58,7 @@ def tensoes_elasticas_positivas(c,r,momentos):
     """
     if len(momentos)!=3 or any(not isfinite(m) or m<0 for m in momentos):
         raise ValueError("Informe três momentos positivos ou nulos de serviço na mesma seção.")
-    if r["eta"]<1-1e-9:
+    if r["eta"] < 1:
         raise ValueError("O cálculo elástico de duas fibras exige interação completa no trecho.")
     p=c.perfil
     ys=[p.yc,r["curta"].ln,r["longa"].ln]

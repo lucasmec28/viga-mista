@@ -121,8 +121,10 @@ class Obra(unittest.TestCase):
         abrir(**{neg+"lb":1500.,pos+"prova_contencao":"Exemplo sintético"})
         d=abrir(**{neg+"m2/":-280.,neg+"mcl/":200.})
         self.assertTrue(any("640 kN" in f for f in d["pendente"]))
-        self.assertEqual(d["situacao"],"PENDENTE",[e for e in d["verificações"] if e["Resultado"]=="Não atende"])
+        # Na ausência de binário, as duas metades de Lb exigem 640 kN > VRd.
+        self.assertEqual(d["situacao"],"REPROVADO")
         d=abrir(**{"excecao/0/binario_obra":True})
+        self.assertEqual(d["situacao"],"PENDENTE",[e for e in d["verificações"] if e["Resultado"]=="Não atende"])
         self.assertIn("binario_obra",d["excecoes_conferidas"])
         self.assertTrue(any("equilíbrio na construção" in f.lower() for f in d["verificacoes_externas_pendentes"]))
         d=abrir(**{v:101.})

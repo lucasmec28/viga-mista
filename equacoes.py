@@ -10,7 +10,10 @@ from docx.oxml.ns import qn
 from docx.shared import Pt, RGBColor
 
 from calculo import ramo_cortante
-from calculo import E, GA, GC, GCS, envoltoria_costura, racional, secao_critica
+from cortantes import MINIMO_OBRA, MINIMO_PRINCIPAL
+from calculo import (E, GA, GC, GCS, envoltoria_costura, folgas_pino, largura_meia_altura,
+                     racional, secao_critica)
+from fechamento import atende_criterio
 from formatacao import decimal_br
 
 OPERACOES = {ast.Add: add, ast.Sub: sub, ast.Mult: mul, ast.Div: truediv, ast.Pow: pow}
@@ -27,10 +30,19 @@ def utilizacao(linha):
     return _indice(linha[1], linha[2])
 
 
+def nota_limite(checks):
+    """Explica por que uma razão pode ultrapassar 1 na última casa calculada."""
+    nomes = [nome for nome,s,d,un,_ in checks if s > d and atende_criterio(s,d,un)]
+    if nomes:
+        return ("No limite numérico • " + " · ".join(nomes) + ". A diferença entre solicitação "
+                "e resistência está dentro da tolerância de cálculo de 10⁻⁹ na unidade indicada. "
+                "Considere a reserva nula. O grau de interação e a contagem de pinos permanecem exatos.")
+
+
 def criterios_elu_viga(checks):
     """Conjunto único de esforços para a tela, o resumo e a última equação."""
-    return [item for item in checks if item[0] in ("Momento positivo", "Cortante vertical")
-            or item[0].startswith(("Momento negativo • apoio", "Momento negativo • trecho", "Momento positivo • "))]
+    return [item for item in checks if item[0] in ("Momento positivo", "Cortante vertical", MINIMO_PRINCIPAL)
+            or item[0].startswith(("Cortante do lote • ", "Cortante mínimo do lote • ", "Momento negativo • apoio", "Momento negativo • trecho", "Momento positivo • "))]
 
 
 def criterio_governante_viga(checks):
@@ -124,12 +136,15 @@ def partes(no, valores=None, digitos=7):
             return [simbolo(no.id)]
         valor=valores[no.id]
         if isinstance(valor, Fraction):
-            # L.4.3.1. Preservar cada operando até aplicar o teto inteiro.
+            # Preservar cada operando até aplicar o teto inteiro.
             if racional(float(valor)) == valor:
                 return [texto(decimal_br(float(valor), 0).replace(".", ""))]
             return [elemento("f",elemento("num",texto(valor.numerator)),
                              elemento("den",texto(valor.denominator)))]
-        mostrado=numero(valor,digitos)
+        # As propriedades de entrada também constam no quadro de materiais.
+        # Arredondá-las na substituição pode mudar o teto de Fhd/QRd.
+        exato = digitos is None or digitos > 15 or no.id in ("f_ck", "E_c", "f_u", "f_y")
+        mostrado=coordenada(valor) if exato else numero(valor,digitos)
         return [texto("("+mostrado+")" if valor<0 else mostrado)]
     if isinstance(no,ast.Constant):
         return [texto(numero(no.value))]
@@ -175,6 +190,16 @@ class Formula:
 
 def inserir_formula(doc, eq):
     digitos=precisao(eq.resultado,100) if eq.unidade=="%" else 7
+    if eq.nome in ("η","η_mín"):
+        digitos=precisao(eq.resultado,1)
+    if eq.nome=="η":
+        digitos=max(digitos,precisao(eq.valores["C_cd"],eq.valores["F_hd"]))
+    if eq.nome=="C_cd":
+        digitos=precisao(eq.resultado,eq.valores["F_hd"])
+    if eq.nome in ("e_E","e_D","e_mh","e_max"):
+        digitos=None
+    # A escolha do menor entre n·QRd e Fhd usa os mesmos operandos do teto.
+    digitos_entrada=None if eq.nome=="C_cd" else digitos
     for numerica in (False,True):
         p=doc.add_paragraph()
         pf=p.paragraph_format
@@ -183,9 +208,9 @@ def inserir_formula(doc, eq):
         pf.left_indent=Pt(12)
         pf.space_before=Pt(1)
         pf.space_after=Pt(5 if numerica else 1)
-        nos=[simbolo(eq.nome),texto(" = "),*partes(eq.expr,eq.valores if numerica else None,digitos)]
+        nos=[simbolo(eq.nome),texto(" = "),*partes(eq.expr,eq.valores if numerica else None,digitos_entrada)]
         if numerica:
-            mostrado=numero(eq.resultado,digitos)
+            mostrado=coordenada(eq.resultado) if digitos is None else numero(eq.resultado,digitos)
             exato=float(mostrado.replace(",",".").replace("−","-"))==eq.resultado
             nos.extend([texto(" = " if exato else " ≈ "),texto(mostrado),texto(" "+eq.unidade)])
         p._p.append(elemento("oMath",*nos))
@@ -209,14 +234,19 @@ def desenvolvimento(c,r,checks,meta):
         blocos.append(("eq",Formula(nome,arv,usados,resultado,unidade)))
         v[nome]=resultado
         return resultado
+    def contagem(nome,forca,unidade):
+        # Usar os mesmos decimais em kN do teto da verificação, inclusive quando
+        # a sequência de operações do desenvolvimento difere da do cálculo.
+        dados={k:racional(v[k]) for k in (forca,"Q_Rd")}
+        eq(nome,f"ceil({forca}/Q_Rd)",unidade,dados=dados)
     sec("Seção efetiva e materiais")
     nota("Dimensões em mm, áreas em mm², inércias em mm⁴ e tensões em MPa. As forças resistentes são apresentadas em kN e os momentos em kN·m. Os valores exibidos são arredondados após o cálculo.")
     linhas=[
         ["Perfil I",f"d = {numero(p.d)} mm, h = {numero(p.h_plana)} mm, mesas superior/inferior = {numero(p.bf)} × {numero(p.tf)} / {numero(p.bi)} × {numero(p.ti)} mm, tw = {numero(p.tw)} mm"],
-        ["Aço e concreto",f"E = {numero(E)} MPa, Ec = {numero(c.ec)} MPa, fy = {numero(c.fy)} MPa, fck = {numero(c.fck)} MPa"],
+        ["Aço e concreto",f"E = {numero(E)} MPa, Ec = {decimal_br(c.ec)} MPa, fy = {decimal_br(c.fy,0)} MPa, fck = {decimal_br(c.fck)} MPa"],
         ["Coeficientes de ponderação",f"γa = {numero(GA)}, γc = {numero(GC)}, γcs = {numero(GCS)}"],
-        ["Fôrma e capa",f"H = {numero(c.altura_laje)} mm, hF = {numero(c.hf)} mm, bF = {numero(c.bf_nervura)} mm"],
-        ["Stud após a solda",f"Ø{numero(c.diametro)} mm, hs = {numero(c.altura_pino)} mm, comprimento comercial = {numero(c.comprimento_comercial)} mm, fu = {numero(c.fu_pino)} MPa"]]
+        ["Fôrma e capa",f"H = {numero(c.altura_laje)} mm, hF = {numero(c.hf)} mm, bF = {coordenada(c.bf_nervura)} mm"],
+        ["Stud após a solda",f"Ø{numero(c.diametro)} mm, hs = {numero(c.altura_pino)} mm, comprimento comercial = {numero(c.comprimento_comercial)} mm, fu = {decimal_br(c.fu_pino)} MPa"]]
     if meta.get("espessura_chapa_mm") is not None:
         linhas.append(["Espessura nominal da fôrma",f"{numero(meta['espessura_chapa_mm'])} mm"])
     blocos.append(("tbl",(["Grandeza","Dados adotados"],linhas,[.29,.71])))
@@ -281,24 +311,26 @@ def desenvolvimento(c,r,checks,meta):
     eq("σ_c","0.85*η_c*f_cd","MPa")
     sec("Conectores de cisalhamento e distribuição")
     nota(f"Nervuras {'paralelas' if c.paralelo else 'perpendiculares'} à viga, {c.pinos_linha} pino(s) por estação. "
-         + (f"bF/hF = {c.bf_nervura/c.hf:.3f}. " if c.paralelo else f"Menor distância emh = {numero(c.emh)} mm. ")
+         + (f"bF/hF = {numero(c.bf_nervura/c.hf,precisao(c.bf_nervura/c.hf,1.5))}. " if c.paralelo
+            else f"Menor distância eₘₕ = {coordenada(c.emh)} mm. ")
          +f"Coeficientes de grupo e posição segundo L.4.2.1: Rg = {numero(r['rg'])} e Rp = {numero(r['rp'])}.")
     pos=meta.get("posição_stud") or {}
     if not c.paralelo and pos.get("w") is not None:
         v.update(b_mh=pos["w"],e_s=pos["eixo"])
         nota("A folga é medida da borda do fuste à parede da nervura na metade da altura. Para a interação, adota-se o menor valor dos dois sentidos.")
-        eq("e_E","(b_mh-d_s)/2+e_s","mm")
-        eq("e_D","(b_mh-d_s)/2-e_s","mm")
+        esq,direita=folgas_pino(v["b_mh"],v["d_s"],v["e_s"])
+        eq("e_E","(b_mh-d_s)/2+e_s","mm",resultado_exato=esq)
+        eq("e_D","(b_mh-d_s)/2-e_s","mm",resultado_exato=direita)
         eq("e_mh","min(e_E,e_D)","mm")
     eq("A_cs","π*d_s**2/4","mm²")
     eq("Q_c","A_cs*sqrt(f_ck*E_c)/(2*γ_cs*1000)","kN")
     eq("Q_s","R_g*R_p*A_cs*f_u/(γ_cs*1000)","kN")
-    eq("Q_Rd","min(Q_c,Q_s)","kN")
+    eq("Q_Rd","min(Q_c,Q_s)","kN",resultado_exato=r["q"])
     laco = (meta.get("borda") or {}).get("laco")
     if laco or costura_calculada(checks):
         v["R_p_max"]=r["rp_max"]
         if not c.paralelo and r["emh_max"] is not None:
-            v["b_real"] = ((c.fundo_livre+c.topo_livre)/2 if None not in (c.fundo_livre,c.topo_livre)
+            v["b_real"] = (largura_meia_altura(c.fundo_livre,c.topo_livre) if None not in (c.fundo_livre,c.topo_livre)
                            else c.largura_mh_real)
             if getattr(c,"desvio_stud",None) is None:
                 v["e_mh"]=c.emh
@@ -337,11 +369,12 @@ def desenvolvimento(c,r,checks,meta):
     nota("Fa e Fc são os limites resistentes do aço e da capa. Ccd é a força transmitida ao concreto pelo trecho com menos conectores. Cad e Tad são as resultantes de compressão e tração no aço. Os momentos das resultantes são tomados em relação ao topo do perfil.")
     eq("F_a","A_a*f_yd/1000","kN")
     eq("F_c","σ_c*b*t_c/1000","kN")
-    eq("F_hd","min(F_a,F_c)","kN")
-    eq("n_int","ceil(F_hd/Q_Rd)","pinos por trecho",resultado_exato=r["n_integral"])
+    eq("F_hd","min(F_a,F_c)","kN",resultado_exato=r["fhd"])
+    nota("Para contar pinos, a fração conserva as forças de cálculo em kN até o arredondamento para cima. A quantidade aplica-se a cada lado do pico.")
+    contagem("n_int","F_hd","pinos por trecho")
     eq("C_cd","min(n*Q_Rd,F_hd)","kN")
     eq("η","C_cd/F_hd",resultado_exato=r["eta"])
-    nota("Interação "+("completa" if r["eta"]>=1-1e-9 else "parcial")+" no caso principal.")
+    nota("Interação "+("completa" if r["eta"]==1 else "parcial")+" no caso principal.")
     eq("a","1000*C_cd/(σ_c*b)","mm")
     eq("A_ac","max(0,(A_a-1000*C_cd/f_yd)/2)","mm²")
     eq("C_ad","A_ac*f_yd/1000","kN")
@@ -361,7 +394,7 @@ def desenvolvimento(c,r,checks,meta):
         eq("S_ac","A_f*t_f/2+A_wc*(t_f+(y_p-t_f)/2)","mm³")
     eq("M_a","f_yd*(A_a*(d-y_a)-2*S_ac)/1000000","kN·m")
     eq("M_c","C_cd*(H-a/2)/1000","kN·m")
-    eq("M_Rd","M_a+M_c","kN·m")
+    eq("M_Rd","M_a+M_c","kN·m",resultado_exato=r["mrd"])
     sec("Grau mínimo de interação")
     nota(f"A assimetria considera a razão das áreas das mesas inferior e superior. Para a condição construtiva informada, cp = {numero(v['c_p'])}.")
     eq("L_e","L_pos/1000","m")
@@ -369,7 +402,7 @@ def desenvolvimento(c,r,checks,meta):
     eq("ρ_f","(b_i*t_i/(b_f*t_f)-1)/2",resultado_exato=p.rho)
     eq("η_0","1-E/(580*f_y)*(0.75-0.45*ρ_f-(0.030-0.015*ρ_f)*L_e)")
     eq("η_lim","0.4*c_r*(1+0.8*ρ_f)")
-    eq("η_mín","min(1,max(η_lim,c_p*c_r**2*η_0))")
+    eq("η_mín","min(1,max(η_lim,c_p*c_r**2*η_0))",resultado_exato=r["eta_min"])
     if c.exige_completa:
         eq("η_req","1")
         nota("Interação completa é o escopo adotado para fechamento; o grau calculado para interação parcial é apenas informativo.")
@@ -387,7 +420,7 @@ def desenvolvimento(c,r,checks,meta):
     else:
         nota("A esbeltez supera λr. Aplica-se o ramo elástico.")
         eq("C_v","1.24*(λ_p/λ)**2")
-    eq("V_Rd","C_v*0.60*A_w*f_yd/1000","kN")
+    eq("V_Rd","C_v*0.60*A_w*f_yd/1000","kN",resultado_exato=r["vrd"])
     if diagrama := (meta.get("equilibrio_elu") or {}).get("diagrama"):
         sec("Equilíbrio do diagrama de momento após a cura")
         nota(diagrama["origem"]+". M₀ é o momento da carga uniforme na viga biapoiada equivalente. "
@@ -489,9 +522,33 @@ def desenvolvimento(c,r,checks,meta):
             zero = trecho["inicio_mm"] if lado == "esquerdo" else trecho["fim_mm"]
             distribuicao("Lote • "+local["combinacao"],local["secao_mm"],local["msd_kNm"],
                          local["pico_mm"],trecho["msd_kNm"],zero,trecho["n"],local["disponiveis"])
-    if meta.get("momentos_ELS_kNm"):
+    if env := meta.get("envoltoria_tensoes"):
+        sec("Envoltória de tensões de serviço por mesa")
+        nota("A tensão de cada mesa soma as parcelas da mesma combinação rara em cada seção. "
+             "Para u entre 0 e 1, a tensão vale σ₀ + (σ₁ − σ₀) u + K u (1 − u). "
+             "A busca compara os módulos nas extremidades e no ponto estacionário interno de cada trecho. "
+             "As tensões σ₀, σₘ e σ₁ correspondem ao início, meio e fim do trecho crítico.")
+        for mesa,fibra in (("inferior","inf"),("superior","sup")):
+            t = env["mesas"][mesa]
+            sec(f"Mesa {mesa} • {t['combinacao']}")
+            v["σ_0"],v["σ_m"],v["σ_1"] = t["tensoes_trecho_MPa"]
+            v["x_a"],v["x_b"] = t["trecho_mm"]
+            eq("K","2*((σ_m-σ_0)+(σ_m-σ_1))","MPa")
+            if 0 < t["fracao"] < 1:
+                eq("u","(1+(σ_1-σ_0)/K)/2")
+            else:
+                v["u"] = t["fracao"]
+                nota(f"O maior módulo ocorre no extremo u = {numero(v['u'])}.")
+            eq("x_cr","x_a+(x_b-x_a)*u","mm")
+            v["M_pré"],v["M_curta"],v["M_longa"] = t["momentos_kNm"]
+            for fase,y,i in [("pré","y_a","I_a"),("curta","y_curta","I_tr_curta"),("longa","y_longa","I_tr_longa")]:
+                distancia = y if fibra=="inf" else f"({y}-d)"
+                eq(f"σ_{fibra}_{fase}",f"1000000*M_{fase}*{distancia}/{i}","MPa")
+            eq("σ_"+fibra,"+".join(f"σ_{fibra}_{fase}" for fase in ("pré","curta","longa")),"MPa",
+               resultado_exato=t["sigma_MPa"])
+    elif meta.get("momentos_ELS_kNm"):
         v["M_pré"],v["M_curta"],v["M_longa"]=meta["momentos_ELS_kNm"]
-        if r["eta"]>=1-1e-9:
+        if r["eta"]==1:
             sec("Tensões de serviço nas duas mesas do perfil")
             nota("Combinação rara na mesma seção positiva. Tração positiva e compressão negativa. "
                  "Para cada fase, y é a cota da linha neutra a partir da base do aço. A comparação com fy usa o módulo da soma de cada fibra.")
@@ -546,14 +603,14 @@ def desenvolvimento(c,r,checks,meta):
         v["Z_x"] = t["zx"]
         if t["metodo"] in (DIST_MCR,DIST_SIMPL):
             v.update(A_s=t["area"],f_ys=t["fys"],c_s=t["cobr_eixo"])
-            eq("T_s","A_s*f_ys/1.15/1000","kN")
+            eq("T_s","A_s*f_ys/1.15/1000","kN",resultado_exato=t["ts"])
             eq("e","1000*T_s/(2*t_w*f_yd)","mm")
             eq("e_k","A_s*f_ys/(2*t_w*f_y)","mm")
             eq("h_p","h+2*e","mm")
             eq("z_s","d/2+H-c_s","mm")
             eq("M_sec","(f_yd*(Z_x-t_w*e**2)+1000*T_s*z_s)/1000000","kN·m")
             eq("M_k","(f_y*(Z_x-t_w*e_k**2)+A_s*f_ys*z_s)/1000000","kN·m")
-            eq("n_req","ceil(T_s/Q_Rd)","pinos")
+            contagem("n_req","T_s","pinos")
             if t["pinos"] >= t["exigidos"]:
                 v["E_s"]=t["es"]
                 nota("Rigidez fissurada no apoio conforme L.1.2.2.1. A área equivalente da armadura é referida ao aço do perfil para uso no modelo e no cálculo das tensões de serviço.")
@@ -582,6 +639,18 @@ def desenvolvimento(c,r,checks,meta):
                 eq("C_w","b_f**3*t_f*(d-t_f)**2/24","mm⁶")
             eq("M_pl","Z_x*f_y/1000000","kN·m")
             eq("M_lim","1.5*I_a*f_y/(d/2)/1000000","kN·m")
+            if teto := t.get("limite_cb"):
+                nota(t["origem_cb"])
+                nota("S é a soma dos módulos conhecidos de MA, MB e MC com pesos 3, 4 e 3. "
+                     "O máximo global e a omissão das parcelas desconhecidas fornecem só um limite superior.")
+                v.update(M_global=teto["maximo_global_kNm"],S_conh=teto["soma_ponderada"])
+                eq("C_b_teto","12.5*M_global/(2.5*M_global+S_conh)")
+                eq("C_b","1")
+            if ctrl := t.get("controle_cb"):
+                v.update(M_A=ctrl["ma_kNm"], M_B=ctrl["mb_kNm"], M_C=ctrl["mc_kNm"],
+                         M_max=ctrl["mmax_kNm"], C_b_inf=ctrl["cb_informado"])
+                eq("C_b_diag","12.5*M_max/(2.5*M_max+3*M_A+4*M_B+3*M_C)")
+                eq("C_b","min(C_b_inf,C_b_diag)")
             if "m1" in t:
                 v.update(M_1=t["m1"],M_2=t["m2"],M_CL=t["mcl"])
                 eq("C_b","3-2*M_2/(3*M_1)-8*M_CL/(3*(M_1+min(0,M_2)))")
@@ -640,6 +709,7 @@ def desenvolvimento(c,r,checks,meta):
         "Cobrimento sobre a cabeça":("max(10,c_req)","H-h_s"),"Altura instalada mínima":("4*d_s","h_s"),
         "Altura instalada × comprimento comercial":("h_s","L_com"),"Espaçamento longitudinal mínimo":("4*d_s","s_calc_min"),
         "Espaçamento longitudinal máximo":("s_calc_max",max_passo),"Espaçamento transversal mínimo":("4*d_s","s_t"),
+        "Espaçamento transversal máximo":("s_t",max_passo),
         "Ocupação transversal pelos fustes":("(g-1)*s_t+d_s+2*e_mesa","b_f"),"Diâmetro × espessura da mesa":("d_s","2.5*t_f"),
         "Ocupação no fundo da nervura":("(g-1)*s_t+d_s+2*e_grupo","b_fundo"),
         "Ocupação no topo da nervura":("(g-1)*s_t+d_s+2*e_grupo","b_topo"),
@@ -653,12 +723,13 @@ def desenvolvimento(c,r,checks,meta):
         "Tensão de serviço no aço • mesa inferior":("abs(σ_inf)","f_y"),
         "Tensão de serviço no aço • mesa superior":("abs(σ_sup)","f_y"),
         "Flecha calculada por fases":("δ_ELS","δ_lim"),
+        MINIMO_OBRA:("V_mín_obra","V_Rd"),
         "Construção • cortante do aço":("V_obra","V_Rd"),"Construção • momento positivo":("M_obra","M_aço"),
         "Construção • momento negativo":("M_obra","M_aço")}
     for titulo,s,d,un,ref in checks:
         a,b=("n_p","n_disp") if titulo.startswith(("Conectores até x","Seção crítica •")) else expressoes.get(titulo,("S_d","R_d"))
         # Apenas os resultados desta linha são usados para as grandezas específicas da seção/fase.
-        vals=dict(v,S_d=s,R_d=d,n_p=s,n_disp=d,δ_Robot=s,δ_lim=d,V_obra=s,M_obra=s,M_aço=d)
+        vals=dict(v,S_d=s,R_d=d,n_p=s,n_disp=d,δ_Robot=s,δ_lim=d,V_obra=s,V_mín_obra=s,M_obra=s,M_aço=d)
         blocos.append(("criterio",(titulo,ref,ast.parse(a,mode="eval").body,ast.parse(b,mode="eval").body,vals,s,d,un)))
     sec("Utilização da viga em flexão e cisalhamento")
     usos=[]
@@ -668,6 +739,27 @@ def desenvolvimento(c,r,checks,meta):
             nome,solic,resist="U_M","M_Sd","M_Rd"
         elif rot == "Cortante vertical":
             nome,solic,resist="U_V","V_Sd","V_Rd"
+        elif rot == MINIMO_PRINCIPAL:
+            nota(rot+" • verificação adicional de equilíbrio, com o esforço do modelo preservado.")
+            nome,solic,resist="U_V_min","V_min","V_Rd"
+            equilibrio = meta["equilibrio_elu"]
+            diagrama = equilibrio.get("diagrama")
+            if diagrama and diagrama["v_min_kN"] > equilibrio["v_secante_kN"]:
+                eq("V_min","V_diag","kN")
+            else:
+                t = max(equilibrio["trechos"],key=lambda t:t["v_min_kN"])
+                nota(f"Sem salto de momento entre x = {decimal_br(t['inicio_mm'])} e {decimal_br(t['fim_mm'])} mm.")
+                v.update(ΔM_min=t["delta_m_kNm"],Δx_min=t["fim_mm"]-t["inicio_mm"])
+                eq("V_min","1000*ΔM_min/Δx_min","kN")
+        elif rot.startswith("Cortante"):
+            nota(rot)
+            nome,solic,resist="U_V_lote","V_lote","V_Rd"
+            if rot.startswith("Cortante mínimo"):
+                critico=max((x for x in meta["cortantes_lote"] if x["comparado_kN"] is not None),
+                            key=lambda x:x["comparado_kN"])
+                secante=critico["secante"]
+                v.update(ΔM_lote=secante["delta_m_kNm"],Δx_lote=secante["fim_mm"]-secante["inicio_mm"])
+                eq("V_lote","1000*ΔM_lote/Δx_lote","kN")
         else:
             grupo = "lote" if rot.startswith("Momento positivo • ") else "apoio"
             if rot.startswith("Momento negativo • trecho"):
@@ -688,8 +780,9 @@ def desenvolvimento(c,r,checks,meta):
 
 def inserir_criterio(doc,linha):
     titulo,ref,a,b,v,s,d,un=linha
+    ok=atende_criterio(s,d,un)
     digitos=precisao(s,d)
-    relacao=" ≤ " if s<=d else " > "
+    relacao=" ≤ " if s<=d else (" ≈ " if ok else " > ")
     p=doc.add_paragraph()
     p.paragraph_format.keep_with_next=True
     p.add_run(titulo+" · "+ref).bold=True
@@ -701,7 +794,6 @@ def inserir_criterio(doc,linha):
         operador=" ≤ " if valores is None else relacao
         par._p.append(elemento("oMath",*partes(a,valores,digitos),texto(operador),*partes(b,valores,digitos)))
     unidade="" if un=="fração" else " "+un
-    ok=s<=d+1e-9
     p=doc.add_paragraph()
     tolerancia=" (dentro da tolerância de 10⁻⁹)" if ok and s>d else ""
     run=p.add_run(("APROVADO" if ok else "REPROVADO")+"   ·   "+numero(s,digitos)+relacao+numero(d,digitos)+unidade+tolerancia)

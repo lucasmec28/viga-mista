@@ -1,6 +1,7 @@
 """Limites geométricos de pré-detalhamento e resistência do perfil para L.4.3.1."""
 from math import ceil, floor
 
+from calculo import espacamento_maximo, racional, ValorCalculado
 from fases import limite_fla
 
 
@@ -16,13 +17,24 @@ def faixa_pino(hf, altura, comercial, cobrimento, diametro=19.):
 
 
 def faixa_transversal(mesa, fundo, topo, grupo, diametro=19., *,
-                      desvio_mesa=None, desvio_fundo=None, folga=None):
-    """Folga do procedimento na mesa e no fundo. O topo limita o contorno do grupo."""
+                      desvio_mesa=None, desvio_fundo=None, folga=None,
+                      altura_laje=None, paralelo=True):
+    """Sem a altura da laje, retorna apenas a faixa geométrica.
+
+    Com a altura, aplica também o teto entre eixos. A abertura da nervura
+    limita o afastamento transversal somente nas nervuras paralelas à viga.
+    """
     if grupo < 2:
         raise ValueError("O espaçamento transversal exige ao menos dois pinos.")
-    limites = [(mesa, desvio_mesa, folga), (fundo, desvio_fundo, folga), (topo, desvio_fundo, 0.)]
-    largura = min(v-2*(abs(d or 0.)+(f or 0.)) for v,d,f in limites if v is not None)
-    return 4*diametro, (largura-diametro)/(grupo-1)
+    limites = [(mesa, desvio_mesa, folga)]
+    if paralelo:
+        limites.extend([(fundo, desvio_fundo, folga), (topo, desvio_fundo, 0.)])
+    largura = min(racional(v) - 2*(abs(racional(d or 0)) + racional(f or 0))
+                  for v,d,f in limites if v is not None)
+    maximo = ValorCalculado((largura-racional(diametro))/(grupo-1))
+    if altura_laje is not None:
+        maximo = min(maximo, espacamento_maximo(altura_laje, paralelo))
+    return 4*diametro, maximo
 
 
 def faixa_borda(cotas, largura_mesa, grupo, afast, alinhado, diametro=19.,
