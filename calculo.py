@@ -1,5 +1,5 @@
 """Viga de alma cheia com região de momento positivo. Unidades internas: N, mm, MPa."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from fractions import Fraction
 from functools import lru_cache
@@ -155,6 +155,7 @@ class Caso:
     folga_solda: float | None = None  # exigida no plano de solda, não ao longo de todo o fuste
     eixos_projeto: bool = False  # lista de projeto sobre nervuras com emendas fora da malha nominal
     paredes_retas: bool = True  # em corte parcial, declarar False para uma seção especial
+    desvios_estacoes: tuple[float, ...] | None = None  # módulos, na ordem de estacoes_reais
 
     @property
     def largura_fustes(self):
@@ -255,6 +256,27 @@ def largura_meia_altura(fundo, topo):
     return ValorCalculado((racional(fundo) + racional(topo))/2)
 
 
+def _passo_entre_nervuras(posicoes, desvios):
+    """Maior passo mínimo possível entre os centros das nervuras ocupadas."""
+    if len(posicoes) < 2:
+        return None
+    if desvios is None:
+        # Com deslocamento comum, todos os centros sofrem a mesma translação.
+        return ValorCalculado(min(racional(b)-racional(a) for a,b in zip(posicoes, posicoes[1:])))
+    # Para cada centro candidato basta guardar o melhor mínimo até ele.
+    # Assim a estação intermediária tem um só centro para os dois intervalos.
+    melhores = {}
+    for x, d in zip(posicoes, desvios):
+        x, d = racional(x), racional(d)
+        centros = (x-d, x+d)
+        if not melhores:
+            melhores = dict.fromkeys(centros, float("inf"))
+        else:
+            melhores = {centro: max(min(passo, centro-anterior) for anterior, passo in melhores.items())
+                        for centro in centros}
+    return ValorCalculado(max(melhores.values()))
+
+
 def geometria_nervura(c, passo_minimo=None):
     """Fundo e topo juntos definem o trapézio. Em cortes parciais, a hipótese é explícita."""
     fundo, topo, largura = c.fundo_livre, c.topo_livre, c.largura_mh_real
@@ -267,7 +289,7 @@ def geometria_nervura(c, passo_minimo=None):
         raise ValueError("Confira a menor folga do stud em hF/2.")
     for passo in (c.passo_nervuras, passo_minimo):
         if passo is not None and (not isfinite(passo) or passo <= 0 or
-                any(v is not None and v >= passo for v in (c.bf_nervura, fundo, topo, largura))):
+                any(v is not None and racional(v) >= racional(passo) for v in (c.bf_nervura, fundo, topo, largura))):
             raise ValueError(f"As aberturas da nervura devem ser menores que o passo entre duas nervuras ({passo:g} mm). Confira o corte e a modulação da fôrma.")
         if passo is not None and c.paredes_retas and largura is None and fundo is not None and topo is None:
             # L.2.6.1 b. bF pode ter sido reduzida. Trata-se de um limite
@@ -428,6 +450,18 @@ def verifica(c):
         raise ValueError("Informe o desvio transversal em relação ao eixo da alma em módulo.")
     if c.eixos_projeto and (c.paralelo or not c.estacoes_reais):
         raise ValueError("Para usar os eixos de projeto, informe a lista de estações em nervuras perpendiculares.")
+    if c.eixos_projeto and c.passo_nervuras is None:
+        raise ValueError("Informe o passo nominal das nervuras, inclusive com eixos de projeto.")
+    if c.desvios_estacoes is not None:
+        if c.paralelo or not c.estacoes_reais or len(c.desvios_estacoes) != len(c.estacoes_reais):
+            raise ValueError("Informe um desvio por estação da lista em nervuras perpendiculares.")
+        if any(not isfinite(d) or d < 0 for d in c.desvios_estacoes):
+            raise ValueError("Informe o desvio de cada estação em módulo finito e não negativo.")
+        maior = max(c.desvios_estacoes)
+        if c.desvio_stud is None:
+            c = replace(c, desvio_stud=maior)
+        elif c.desvio_stud != maior:
+            raise ValueError("O desvio do stud deve coincidir com o maior módulo da lista de estações.")
     if not 0 <= c.nulo_esq < c.x_max < c.fim_positivo <= c.vao:
         raise ValueError('M máximo deve ficar entre os dois pontos de momento nulo, dentro do vão.')
     tc = c.altura_laje-c.hf
@@ -447,7 +481,8 @@ def verifica(c):
     intervalos = [x2-x1 for x1,x2 in zip(posicoes,posicoes[1:])]
     passo_min = min(intervalos, default=None)
     passo_max = max(intervalos, default=None)
-    desvio_nervura, folgas_nervura = geometria_nervura(c, passo_min if c.eixos_projeto else None)
+    passo_centros = _passo_entre_nervuras(posicoes, c.desvios_estacoes) if c.eixos_projeto else None
+    desvio_nervura, folgas_nervura = geometria_nervura(c, passo_centros)
     # L.4.2.1.3. Comparar ambas as folgas antes da conversão para a tela.
     # A força que mobiliza o laço e a costura pode ser maior no outro sentido.
     emh_min = racional(c.emh)

@@ -603,6 +603,12 @@ def exibir(form):
                                 "Lista na malha nominal" if estacoes else "Distribuição automática uniforme")
                 modulacao = (f"{origem_malha}. Passo interno de {pitch} mm e largura útil de {largura_mod} mm. "
                              "Conferir os eixos das estações em cada painel e nas emendas pelo desenho de montagem.")
+            if desvios_estacoes and any(desvios_estacoes) and estacoes:
+                nota = ("As posições x são os eixos dos pinos. O passo da fôrma é medido entre centros "
+                        "de nervuras. Os desvios em módulo não informam de que lado fica cada pino. "
+                        "Confira no desenho o sentido dos desvios, os centros das nervuras e as emendas.")
+                st.info(nota)
+                modulacao = (modulacao+" "+nota).strip()
             if len(estacoes) > 1:
                 maior = max(b-a for a,b in zip(estacoes,estacoes[1:]))
                 st.caption(f"Lista ativa · {len(estacoes)} estações. Maior intervalo entre estações de {numero(maior,1)} mm.")
@@ -1312,7 +1318,8 @@ def exibir(form):
                 fixacoes_adicionais=fix_extra, fundo_livre=fundo_livre, topo_livre=topo_livre,
                 largura_mh_real=largura_mh_real, desvio_stud=desvio_stud,
                 passo_nervuras=pitch, desvio_mesa=desvio_mesa, folga_solda=folga_min,
-                eixos_projeto=eixos_projeto, paredes_retas=not especial) if p is not None else None
+                eixos_projeto=eixos_projeto, paredes_retas=not especial,
+                desvios_estacoes=desvios_estacoes if estacoes else None) if p is not None else None
 
     def resultado_parcial(motivo, avisar=st.info):
         """As verificações já exibidas em Esforços e fases continuam válidas."""
